@@ -90,7 +90,7 @@ ls_warnings(ls_ui)
 
 if(WIN32)
     enable_language(RC)
-    add_library(ls_win STATIC src/keyboard.c src/window.c src/appearance.c src/tray.c src/editor.c src/uia.c src/fixer.c src/prefs.c src/settings_win.c)
+    add_library(ls_win STATIC src/keyboard.c src/window.c src/appearance.c src/tray.c src/editor.c src/uia.c src/ia2.c src/fixer.c src/prefs.c src/settings_win.c)
     target_include_directories(ls_win PUBLIC include)
     target_link_libraries(ls_win PUBLIC ls_ui ls_correct user32 gdi32 shell32 shcore advapi32 comctl32 ole32 oleaut32 dwmapi psapi wtsapi32)
     target_compile_definitions(ls_win PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)

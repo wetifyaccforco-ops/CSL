@@ -1220,7 +1220,8 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * provider calls, timeouts and the longest call (ms), 8 where the last manual
          * probe ended * 100000 + control type, 9 letter counts of the last manual
          * selection, 10 replacements whose caret was reported late, 11 the KLID of
-         * the layout the indicator shows for the foreground app */
+         * the layout the indicator shows for the foreground app, 12 the text model of
+         * the last probe (1 IAccessible2, 0 UI Automation) * 100 + where IAccessible2 stopped */
         ls_uia_stats us;
         ls_uia_get_stats(&us);
         switch (wp) {
@@ -1236,6 +1237,7 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case 9: return ls_fix_selection_diag();
         case 10: return us.caret_late;
         case 11: return (g.active >= 0 && g.active < g.layouts.count) ? (LRESULT)ls_kb_klid(g.layouts.items[g.active].hkl) : 0;
+        case 12: return us.ia2_probe;
         default: return -1;
         }
     }

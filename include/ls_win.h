@@ -209,6 +209,13 @@ typedef enum ls_tier {
 } ls_tier;
 
 #define LS_UIA_RID_MAX 16
+#define LS_IA2_PATH_MAX 8
+
+/* The coordinates an accessible editor's positions are in, chosen once when
+ * it is probed and kept for a whole correction (and its Undo): UI Automation
+ * characters as the provider counts them, or IAccessible2 UTF-16 offsets in
+ * the object that holds the caret (logical order; see src/ls_ia2.h). */
+typedef enum ls_text_api { LS_TEXT_UIA = 0, LS_TEXT_IA2 } ls_text_api;
 
 typedef struct ls_editor {
     ls_editor_kind kind;
@@ -226,6 +233,11 @@ typedef struct ls_editor {
     int uia_type;                    /* control type id */
     int rid_len;
     int rid[LS_UIA_RID_MAX];
+    /* text model: IAccessible2 positions are offsets in the object at `ia2_path`
+     * (hyperlink indices from the editor down to the object holding the caret) */
+    ls_text_api text_api;
+    int ia2_depth;
+    int ia2_path[LS_IA2_PATH_MAX];
 } ls_editor;
 
 typedef struct ls_selection {
@@ -293,7 +305,7 @@ ls_replace_status ls_uia_replace(const ls_editor *e, const ls_selection *expect,
 void ls_uia_warm(void);
 void ls_uia_shutdown(void);
 /* Provider latency, for the measurements (no text). */
-typedef struct ls_uia_stats { long calls, timeouts, failures, caret_late; double last_ms, max_ms, total_ms; int last_fail, last_extra, probe_exit; } ls_uia_stats;
+typedef struct ls_uia_stats { long calls, timeouts, failures, caret_late; double last_ms, max_ms, total_ms; int last_fail, last_extra, probe_exit, ia2_probe; } ls_uia_stats;
 void ls_uia_get_stats(ls_uia_stats *out);
 
 /* Sensitive-field hints in an accessible name, id or description (lower

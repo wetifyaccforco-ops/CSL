@@ -271,7 +271,8 @@ bool ls_editor_read_range(const ls_editor *e, int start, int end, wchar_t *out, 
 }
 
 int ls_editor_advance(const ls_editor *e, int pos, const wchar_t *text, int len) {
-    if (e->kind == LS_EDITOR_UIA) return pos + ls_u16_cluster_count((const uint16_t *)text, len);
+    if (e->kind == LS_EDITOR_UIA)
+        return e->text_api == LS_TEXT_IA2 ? pos + len : pos + ls_u16_cluster_count((const uint16_t *)text, len);
     return pos + len;
 }
 

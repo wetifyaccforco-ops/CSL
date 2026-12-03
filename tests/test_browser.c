@@ -427,7 +427,7 @@ static void diagnose(void) {
     printf("      CSL: uia fail %d (detail %d), replace %d, undo %d, manual %d, uia calls %d, timeouts %d, max %d ms\n",
            (int)csl_diag(0), (int)csl_diag(1), (int)csl_diag(2), (int)csl_diag(3), (int)csl_diag(4), (int)csl_diag(5),
            (int)csl_diag(6), (int)csl_diag(7));
-    printf("      CSL: manual probe exit %d, selection letters %d, late carets %d\n", (int)csl_diag(8), (int)csl_diag(9), (int)csl_diag(10));
+    printf("      CSL: manual probe exit %d, selection letters %d, late carets %d, text model %d\n", (int)csl_diag(8), (int)csl_diag(9), (int)csl_diag(10), (int)csl_diag(12));
     ls_editor e;
     if (!ls_editor_probe(&e)) { printf("      probe: no foreground control\n"); return; }
     printf("      probe: class %ls kind %d tier %d type '%s' uia type %d editable %d readonly %d password %d restricted %d code %d rid %d\n",

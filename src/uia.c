@@ -34,6 +34,7 @@
  */
 #define COBJMACROS
 #include "ls_win.h"
+#include "ls_ia2.h"
 
 #include <ole2.h>
 #include <oleauto.h>
@@ -556,6 +557,24 @@ static bool ls__op_probe(void) {
                     SUCCEEDED(IUIAutomationValuePattern_get_CurrentIsReadOnly(vp, &ro));
     ls__rel(vp);
     ls__rel(tp);
+    /* the text model: IAccessible2 when this element has IAccessible2 text and
+     * the selection lies in the one object holding the caret (its offsets are
+     * logical UTF-16 offsets); UI Automation's otherwise */
+    e->text_api = LS_TEXT_UIA;
+    e->ia2_depth = 0;
+    W.stats.ia2_probe = 0;
+    if (ro_known && !ro) {
+        ls_ia2 ia;
+        if (ls_ia2_open(el, &ia)) {
+            if (ls_ia2_selection_in_leaf(&ia)) {
+                e->text_api = LS_TEXT_IA2;
+                e->ia2_depth = ia.depth;
+                memcpy(e->ia2_path, ia.path, sizeof e->ia2_path);
+            } else ia.fail = 9;
+            ls_ia2_close(&ia);
+        }
+        W.stats.ia2_probe = (e->text_api == LS_TEXT_IA2 ? 100 : 0) + ia.fail;
+    }
     ls__rel(el);
     e->kind = LS_EDITOR_UIA;
     e->rich = ctype == LS__TYPE_DOCUMENT || wcsstr(aria, L"multiline=true") != NULL;
@@ -872,6 +891,239 @@ done:
     return st;
 }
 
+/* ---------------------------------------------------------------------
+ * the IAccessible2 text model (worker thread)
+ *
+ * The element is the one UI Automation verified (ls__open: same window, same
+ * runtime id, not a password field); positions are UTF-16 offsets in the
+ * object holding the caret, which must be the object the editor was probed
+ * with (its path). One coordinate system for the whole correction.
+ * --------------------------------------------------------------------- */
+
+static bool ls__ia2_open(ls__ctx *c, ls_ia2 *x) {
+    memset(x, 0, sizeof *x);
+    if (!ls__open(&W.ed, c)) return false;
+    if (!ls_ia2_open(c->el, x)) { W.fail_extra = x->fail; LS__FAIL(80); ls__close(c); return false; }
+    if (!ls_ia2_same_path(x, W.ed.ia2_path, W.ed.ia2_depth)) { LS__FAIL(81); ls_ia2_close(x); ls__close(c); return false; }
+    return true;
+}
+
+static void ls__ia2_end(ls__ctx *c, ls_ia2 *x) {
+    ls_ia2_close(x);
+    ls__close(c);
+}
+
+/* Bounded wait until the object's selection is [a, b), each look on a fresh
+ * object (a framework editor may replace it while it settles). */
+static bool ls__ia2_wait_sel(int a, int b, DWORD ms) {
+    ULONGLONG t0 = GetTickCount64();
+    for (;;) {
+        ls__ctx c;
+        ls_ia2 x;
+        int s = -1, e = -1;
+        bool got = ls__ia2_open(&c, &x) && ls_ia2_selection(&x, &s, &e);
+        if (got) ls__ia2_end(&c, &x);
+        if (got && s == a && e == b) return true;
+        g__last_a = s; g__last_b = e;
+        if (GetTickCount64() - t0 >= ms) return false;
+        Sleep(10);
+    }
+}
+
+/* Text [a, b) read on a fresh object; -1 when it cannot be read. */
+static int ls__ia2_read(int a, int b, wchar_t *out, int cap) {
+    ls__ctx c;
+    ls_ia2 x;
+    if (!ls__ia2_open(&c, &x)) return -1;
+    int n = ls_ia2_text(&x, a, b, out, cap);
+    ls__ia2_end(&c, &x);
+    return n;
+}
+
+static bool ls__ia2_op_selection(void) {
+    ls__ctx c;
+    ls_ia2 x;
+    if (!ls__ia2_open(&c, &x)) return false;
+    ls_selection *s = &W.sel;
+    memset(s, 0, sizeof *s);
+    int a = -1, b = -1;
+    bool ok = ls_ia2_selection(&x, &a, &b) && b - a <= LS_SEL_MAX && ls_ia2_selection_in_leaf(&x);
+    if (ok) {
+        int n = ls_ia2_text(&x, a, b, s->text, LS_SEL_MAX + 1);
+        ok = n == b - a;
+        if (ok) {
+            s->start = a; s->end = b; s->len = n;
+            s->base = a; s->context_len = 0;
+            s->valid = true;
+        }
+    }
+    if (!ok) LS__FAIL(82);
+    ls__ia2_end(&c, &x);
+    return ok;
+}
+
+static bool ls__ia2_op_read(void) {
+    W.text_len = ls__ia2_read(W.a, W.b, W.text, LS_SEL_MAX + 1);
+    return W.text_len >= 0;
+}
+
+static bool ls__ia2_op_select(void) {
+    ls__ctx c;
+    ls_ia2 x;
+    if (!ls__ia2_open(&c, &x)) return false;
+    int n = ls_ia2_count(&x);
+    bool ok = n >= 0 && W.b <= n && ls_ia2_select(&x, W.a, W.b);
+    ls__ia2_end(&c, &x);
+    ok = ok && ls__ia2_wait_sel(W.a, W.b, LS__SETTLE_MS);
+    if (!ok) { W.fail_extra = (g__last_a < 0 ? 999 : g__last_a % 1000) * 1000 + (g__last_b < 0 ? 999 : g__last_b % 1000); LS__FAIL(83); }
+    return ok;
+}
+
+static bool ls__ia2_op_caret(void) {
+    ls__ctx c;
+    ls_ia2 x;
+    if (!ls__ia2_open(&c, &x)) return false;
+    ls_caret_context *cc = &W.cc;
+    memset(cc, 0, sizeof *cc);
+    bool ok = false;
+    static wchar_t buf[LS_CONTEXT_CHARS * 2 + 8];
+    int s = -1, e = -1, n = ls_ia2_count(&x);
+    if (n < 0 || !ls_ia2_selection(&x, &s, &e) || s != e || s > n) goto done;
+    int from = s > LS_CONTEXT_CHARS * 2 ? s - LS_CONTEXT_CHARS * 2 : 0;
+    int got = ls_ia2_text_raw(&x, from, s, buf, (int)(sizeof buf / sizeof buf[0]));
+    if (got != s - from) goto done;
+    /* the caret's line only, never across an embedded object; then at most LS_CONTEXT_CHARS units */
+    int k = 0;
+    for (int i = 0; i < got; i++) if (ls__is_break(buf[i]) || buf[i] == LS_IA2_EMBED) k = i + 1;
+    if (from > 0 && k == 0) k = ls_u16_cluster_next((const uint16_t *)buf, got, 0);   /* never start inside a character */
+    while (got - k > LS_CONTEXT_CHARS) k = ls_u16_cluster_next((const uint16_t *)buf, got, k);
+    cc->len = got - k;
+    memcpy(cc->text, buf + k, (size_t)cc->len * sizeof(wchar_t));
+    cc->text[cc->len] = 0;
+    for (int i = 0; i <= cc->len; i++) cc->pos[i] = from + k + i;
+    cc->start = from + k;
+    cc->caret = s;
+    if (s >= n) cc->after_caret_is_space = true;
+    else {
+        wchar_t nx[2];
+        int m = ls_ia2_text_raw(&x, s, s + 1, nx, 2);
+        cc->after_caret_is_space = m != 1 || nx[0] == L' ' || nx[0] == L'\t' || nx[0] == 0x00A0 || ls__is_break(nx[0]) || nx[0] == LS_IA2_EMBED;
+    }
+    cc->valid = ok = true;
+done:
+    SecureZeroMemory(buf, sizeof buf);
+    if (!ok) LS__FAIL(84);
+    ls__ia2_end(&c, &x);
+    return ok;
+}
+
+/* Replacement in IAccessible2 offsets: the same steps as ls__op_replace (the
+ * same selection holding the same text, surroundings recorded, line breaks
+ * never typed, each changed line selected exactly and typed, then the new text
+ * and its surroundings verified), each provider look on a fresh object. */
+static ls_replace_status ls__ia2_op_replace(void) {
+    const ls_selection *x = &W.expect;
+    const wchar_t *with = W.with;
+    int wn = W.with_len;
+    if (!x->valid || wn <= 0 || wn > LS_SEL_MAX || x->len <= 0 || x->end - x->start != x->len) return LS_REPLACE_FAILED;
+    ls_replace_status st = LS_REPLACE_TARGET_CHANGED;
+    static wchar_t now[LS_SEL_MAX + 2], before[LS__AROUND + 2], after[LS__AROUND + 2], chk[LS_SEL_MAX + LS__AROUND * 2 + 8];
+    static ls__seg so[64], sw[64];
+    int bn = -1, an = -1, total = -1;
+    /* 1. the same selection holding the same text; the text around it */
+    {
+        ls__ctx c;
+        ls_ia2 ia;
+        if (!ls__ia2_open(&c, &ia)) return LS_REPLACE_TARGET_CHANGED;
+        int s = -1, e = -1;
+        bool ok = ls_ia2_selection(&ia, &s, &e) && s == x->start && e == x->end && ls_ia2_selection_in_leaf(&ia);
+        if (!ok) { W.fail_extra = (s < 0 ? 9999 : s % 10000) * 10000 + (e < 0 ? 9999 : e % 10000); LS__FAIL(85); }
+        ok = ok && ls_ia2_text(&ia, x->start, x->end, now, LS_SEL_MAX + 1) == x->len && !memcmp(now, x->text, (size_t)x->len * sizeof(wchar_t));
+        if (!ok && W.fail_at != 85) LS__FAIL(86);
+        total = ok ? ls_ia2_count(&ia) : -1;
+        int pre = x->start > LS__AROUND ? x->start - LS__AROUND : 0;
+        int post = total >= 0 ? (total - x->end > LS__AROUND ? x->end + LS__AROUND : total) : -1;
+        if (ok) {
+            bn = ls_ia2_text(&ia, pre, x->start, before, LS__AROUND + 1);
+            an = ls_ia2_text(&ia, x->end, post, after, LS__AROUND + 1);
+            ok = bn == x->start - pre && an == post - x->end;
+            if (!ok) LS__FAIL(87);
+        }
+        ls__ia2_end(&c, &ia);
+        if (!ok) goto done;
+    }
+    /* 2. line segments: the breaks must match and are never typed */
+    int ko = ls__segments(x->text, x->len, so, 64), kw = ls__segments(with, wn, sw, 64);
+    if (ko <= 0 || ko != kw) { W.fail_extra = ko * 100 + kw; LS__FAIL(55); st = LS_REPLACE_UNSUPPORTED; goto done; }
+    for (int i = 0; i < ko; i++) {
+        int lo = so[i].be - so[i].bs, lw = sw[i].be - sw[i].bs;
+        if (lo != lw || memcmp(x->text + so[i].bs, with + sw[i].bs, (size_t)lo * sizeof(wchar_t)) != 0) { LS__FAIL(56); st = LS_REPLACE_UNSUPPORTED; goto done; }
+        if (so[i].e > so[i].s && sw[i].e == sw[i].s) { LS__FAIL(57); st = LS_REPLACE_UNSUPPORTED; goto done; }
+    }
+    /* 3. the keys of the shortcut must be up */
+    {
+        ULONGLONG t0 = GetTickCount64();
+        while (ls__modifiers_down()) {
+            if (GetTickCount64() - t0 > 1000) { LS__FAIL(58); st = LS_REPLACE_FAILED; goto done; }
+            Sleep(10);
+        }
+    }
+    /* 4. each changed line, last first (earlier offsets stay valid) */
+    bool typed = false;
+    for (int i = ko - 1; i >= 0; i--) {
+        int ol = so[i].e - so[i].s, wl = sw[i].e - sw[i].s;
+        if (ol == wl && !memcmp(x->text + so[i].s, with + sw[i].s, (size_t)ol * sizeof(wchar_t))) continue;
+        int sa = x->start + so[i].s, sb = sa + ol;
+        bool ok = false;
+        {
+            ls__ctx c;
+            ls_ia2 ia;
+            if (ls__ia2_open(&c, &ia)) {
+                ok = ls_ia2_text(&ia, sa, sb, now, LS_SEL_MAX + 1) == ol && (ol == 0 || !memcmp(now, x->text + so[i].s, (size_t)ol * sizeof(wchar_t))) &&
+                     ls_ia2_select(&ia, sa, sb);
+                ls__ia2_end(&c, &ia);
+            }
+        }
+        ok = ok && ls__ia2_wait_sel(sa, sb, LS__SETTLE_MS);
+        if (!ok || !ls__same_window(&W.ed)) { W.fail_extra = i * 1000; LS__FAIL(88); st = typed ? LS_REPLACE_UNVERIFIED : LS_REPLACE_TARGET_CHANGED; goto done; }
+        if (!ls__type(with + sw[i].s, wl)) { LS__FAIL(60); st = LS_REPLACE_UNVERIFIED; goto done; }
+        typed = true;
+        /* nothing else is selected or typed before this line's text is in place */
+        ULONGLONG t0 = GetTickCount64();
+        for (;;) {
+            if (ls__ia2_read(sa, sa + wl, now, LS_SEL_MAX + 1) == wl && !memcmp(now, with + sw[i].s, (size_t)wl * sizeof(wchar_t))) break;
+            if (GetTickCount64() - t0 > LS__SETTLE_MS) { LS__FAIL(89); st = LS_REPLACE_UNVERIFIED; goto done; }
+            Sleep(15);
+        }
+    }
+    /* 5. verify once: the new text in place, the surroundings unchanged */
+    st = LS_REPLACE_UNVERIFIED;
+    {
+        int new_end = x->start + wn, pre = x->start - bn;
+        ULONGLONG t0 = GetTickCount64();
+        for (;;) {
+            int n = ls__ia2_read(pre, new_end + an, chk, (int)(sizeof chk / sizeof chk[0]));
+            if (n == bn + wn + an && !memcmp(chk, before, (size_t)bn * sizeof(wchar_t)) && !memcmp(chk + bn, with, (size_t)wn * sizeof(wchar_t)) &&
+                !memcmp(chk + bn + wn, after, (size_t)an * sizeof(wchar_t))) {
+                /* and nothing after the old end was lost or added */
+                ls__ctx c;
+                ls_ia2 ia;
+                int t2 = -1;
+                if (ls__ia2_open(&c, &ia)) { t2 = ls_ia2_count(&ia); ls__ia2_end(&c, &ia); }
+                if (t2 == total + wn - x->len) { st = LS_REPLACE_OK; break; }
+            }
+            if (GetTickCount64() - t0 > LS__SETTLE_MS) { W.fail_extra = n; LS__FAIL(90); break; }
+            Sleep(15);
+        }
+    }
+done:
+    SecureZeroMemory(now, sizeof now);
+    SecureZeroMemory(before, sizeof before);
+    SecureZeroMemory(after, sizeof after);
+    SecureZeroMemory(chk, sizeof chk);
+    return st;
+}
+
 static void ls__op_warm(void) {
     IUIAutomationElement *el = NULL;
     if (SUCCEEDED(IUIAutomation_GetFocusedElement(W.uia, &el)) && el) {
@@ -902,13 +1154,14 @@ static DWORD WINAPI ls__worker(void *arg) {
         W.ok = false;
         W.fail_at = W.fail_extra = 0;
         if (W.init_ok) {
+            bool ia2 = W.ed.kind == LS_EDITOR_UIA && W.ed.text_api == LS_TEXT_IA2;   /* the editor's coordinates */
             switch (op) {
             case LS__OP_PROBE: W.ok = ls__op_probe(); W.stats.probe_exit = W.probe_exit * 100000 + W.out_ed.uia_type % 100000; break;
-            case LS__OP_SELECTION: W.ok = ls__op_selection(); break;
-            case LS__OP_READ: W.ok = ls__op_read(); break;
-            case LS__OP_SELECT: W.ok = ls__op_select(); break;
-            case LS__OP_CARET: W.ok = ls__op_caret(); break;
-            case LS__OP_REPLACE: W.rs = ls__op_replace(); W.ok = true; break;
+            case LS__OP_SELECTION: W.ok = ia2 ? ls__ia2_op_selection() : ls__op_selection(); break;
+            case LS__OP_READ: W.ok = ia2 ? ls__ia2_op_read() : ls__op_read(); break;
+            case LS__OP_SELECT: W.ok = ia2 ? ls__ia2_op_select() : ls__op_select(); break;
+            case LS__OP_CARET: W.ok = ia2 ? ls__ia2_op_caret() : ls__op_caret(); break;
+            case LS__OP_REPLACE: W.rs = ia2 ? ls__ia2_op_replace() : ls__op_replace(); W.ok = true; break;
             case LS__OP_WARM: ls__op_warm(); W.ok = true; break;
             default: break;
             }
