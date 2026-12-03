@@ -103,7 +103,7 @@ typedef struct ls_overlay {
     bool tracking_mouse;
     HWND tooltip;
     bool rgn_valid;           /* window region cache */
-    int rgn_x, rgn_y, rgn_w, rgn_h, rgn_r;
+    float rgn_x, rgn_w, rgn_h, rgn_r;
     bool click_through, click_through_known;
 } ls_overlay;
 
@@ -134,9 +134,11 @@ bool ls_monitor_info(HMONITOR mon, ls_recti *work, UINT *dpi);
  * confirming signal)? Any failure reads as "not fullscreen". */
 bool ls_fullscreen_foreground(DWORD own_pid);
 
-/* Makes the window region the island's shape (px, window coordinates): square
- * top corners, rounded lower corners. Unchanged shapes are not re-applied. */
-bool ls_overlay_set_region(ls_overlay *o, int x, int y, int w, int h, int radius);
+/* Makes the window region the island's shape (px, window coordinates, from
+ * the top edge): square top corners, rounded lower corners, built from
+ * ls_island_region_rows so the antialiased edge pixels are never clipped.
+ * Unchanged shapes are not re-applied. */
+bool ls_overlay_set_region(ls_overlay *o, float x, float w, float h, float radius);
 
 /* Native tooltips with the full layout name, only for segments whose short
  * label is ambiguous (several layouts of one language). offset_x: where the

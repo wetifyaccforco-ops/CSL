@@ -137,6 +137,15 @@ float ls_shape_half_width(float w, float h, float radius, float y);
  * corners have `radius`? (the island's shape, and its native window region) */
 bool ls_in_island_shape(ls_rectf r, float radius, float x, float y);
 
+/* The island's native window region, as pixel rows (px): row y spans
+ * [x0[y], x1[y]). The island is x..x+w wide and h tall from the top edge, with
+ * square top corners and lower corners `radius`. Every row covers every pixel
+ * the antialiased shape touches plus a one-pixel margin, so edge coverage
+ * (fractional alpha) is never clipped by the region; the bounds are the
+ * island's rectangle rounded outward. Returns the number of rows (<= max_rows). */
+#define LS_REGION_MAX_ROWS 512
+int ls_island_region_rows(float x, float w, float h, float radius, int max_rows, int *x0, int *x1);
+
 /* ---- font metrics ----
  * Cap height / units per em of a TrueType/OpenType font (OS/2 sCapHeight),
  * 0 when the table is missing. Used to center Latin labels optically: the

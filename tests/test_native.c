@@ -458,7 +458,7 @@ TEST(overlay_window_does_not_take_focus) {
     const cui_draw_data *dd = cui_get_draw_data(ui);
     CHECK(ls_overlay_resize_bitmap(&o, dd->width_px, dd->height_px));
     cui_sw_render(sw, dd, o.bits, o.w, o.h, o.w * 4, CUI_SW_BGRA);
-    CHECK(ls_overlay_set_region(&o, (int)fr.island.x, 0, (int)fr.island.w, (int)fr.island.h, (int)fr.island_radius));
+    CHECK(ls_overlay_set_region(&o, fr.island.x, fr.island.w, fr.island.h, fr.island_radius));
     CHECK(ls_overlay_present(&o, 300, 120, 255));
     ls_overlay_show(&o, true);
     pump(100);
@@ -558,6 +558,8 @@ static HWND find_overlay_of(DWORD pid) {
     return NULL;
 }
 
+static int idle_edge_check(HWND ov, const char *zoom_name);
+
 TEST(real_app_lifecycle_and_measurements) {
     if (!g_app) { NOT_RUN("real_app_lifecycle_and_measurements", "LangSwitch.exe path not given"); return; }
     child c;
@@ -614,6 +616,13 @@ TEST(real_app_lifecycle_and_measurements) {
     SetCursorPos(mi.rcWork.left + 5, mi.rcWork.bottom - 5);
     pump(1500);
     SHOT("app-idle-en");
+    {
+        /* the compact indicator's curved edge, as composited on screen: partially
+         * covered pixels between the accent and the desktop (antialiasing) */
+        int aa = idle_edge_check(ov, "app-idle-en-edge-zoom");
+        printf("    idle EN: %d antialiased pixels along the curved edge\n", aa);
+        CHECK(aa >= 6);
+    }
     /* idle: click-through, so the island is not even hit tested */
     POINT top_mid = { (r.left + r.right) / 2, r.top + 6 };
     CHECK(WindowFromPoint(top_mid) != ov);
@@ -627,6 +636,11 @@ TEST(real_app_lifecycle_and_measurements) {
         CHECK(WindowFromPoint(top_mid) != ov);      /* the emphasis never takes input */
         pump(1000);
         SHOT("app-idle-fa");
+        {
+            int aa = idle_edge_check(ov, "app-idle-fa-edge-zoom");
+            printf("    idle FA: %d antialiased pixels along the curved edge\n", aa);
+            CHECK(aa >= 6);
+        }
         CHECK(WindowFromPoint(top_mid) != ov);
         ls_kb_request(c.hwnd, g_en);
         wait_layout(c.pi.dwThreadId, g_en, 1000, NULL);
@@ -978,6 +992,67 @@ static bool island_box(HWND ov, RECT *screen) {
     return true;
 }
 
+
+/* Saves a screen region enlarged `zoom` times (nearest neighbour), so single
+ * edge pixels are visible in the evidence. */
+static void save_screen_zoom(const char *name, int x, int y, int w, int h, int zoom) {
+    if (!g_out || w <= 0 || h <= 0 || zoom < 1) return;
+    HDC screen = GetDC(NULL);
+    int W = w * zoom, H = h * zoom;
+    unsigned char *img = (unsigned char *)malloc((size_t)W * (size_t)H * 4);
+    if (!img) { ReleaseDC(NULL, screen); return; }
+    for (int yy = 0; yy < h; yy++)
+        for (int xx = 0; xx < w; xx++) {
+            COLORREF c = GetPixel(screen, x + xx, y + yy);
+            for (int dy = 0; dy < zoom; dy++)
+                for (int dx = 0; dx < zoom; dx++) {
+                    unsigned char *o = img + (((size_t)(yy * zoom + dy) * W) + (size_t)(xx * zoom + dx)) * 4;
+                    o[0] = GetBValue(c); o[1] = GetGValue(c); o[2] = GetRValue(c); o[3] = 255;
+                }
+        }
+    ReleaseDC(NULL, screen);
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%s\\%s.bmp", g_out, name);
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        BITMAPFILEHEADER fh;
+        BITMAPINFOHEADER bh;
+        memset(&fh, 0, sizeof fh);
+        memset(&bh, 0, sizeof bh);
+        bh.biSize = sizeof bh; bh.biWidth = W; bh.biHeight = -H; bh.biPlanes = 1; bh.biBitCount = 32; bh.biCompression = BI_RGB;
+        fh.bfType = 0x4D42;
+        fh.bfOffBits = sizeof fh + sizeof bh;
+        fh.bfSize = fh.bfOffBits + (DWORD)((size_t)W * H * 4);
+        fwrite(&fh, sizeof fh, 1, f);
+        fwrite(&bh, sizeof bh, 1, f);
+        fwrite(img, 4, (size_t)W * H, f);
+        fclose(f);
+    }
+    free(img);
+}
+
+/* Counts the composited pixels along the lower curved edge of the idle
+ * indicator whose color lies between the accent fill and the desktop behind
+ * it (partial coverage), in the outer quarters of the lower half (clear of the
+ * label), and saves an 8x crop of the indicator. */
+static int idle_edge_check(HWND ov, const char *zoom_name) {
+    RECT box;
+    if (!island_box(ov, &box)) return -1;
+    int w = box.right - box.left, h = box.bottom - box.top;
+    COLORREF fill = screen_px((box.left + box.right) / 2, box.top + 2);
+    int n = 0;
+    for (int y = box.top + h / 2; y < box.bottom + 1; y++) {
+        COLORREF bg_l = screen_px(box.left - 3, y), bg_r = screen_px(box.right + 2, y);
+        for (int x = box.left - 1; x <= box.right; x++) {
+            bool left = x < box.left + w / 4, right = x >= box.right - w / 4;
+            if (!left && !right) continue;
+            COLORREF c = screen_px(x, y), bg = left ? bg_l : bg_r;
+            if (color_dist(c, fill) > 12 && color_dist(c, bg) > 12 && color_dist(fill, bg) > 40) n++;
+        }
+    }
+    save_screen_zoom(zoom_name, box.left - 4, box.top, w + 8, h + 4, 8);
+    return n;
+}
 
 /* ---- settings.ini for a test run (%LOCALAPPDATA%\CSL\settings.ini) ---- */
 

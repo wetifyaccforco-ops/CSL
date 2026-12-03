@@ -150,6 +150,33 @@ bool ls_in_island_shape(ls_rectf is, float radius, float x, float y) {
     return dx * dx + dy * dy <= radius * radius;
 }
 
+int ls_island_region_rows(float x, float w, float h, float radius, int max_rows, int *x0, int *x1) {
+    if (!(w > 0.0f) || !(h > 0.0f) || max_rows <= 0) return 0;
+    if (radius > h) radius = h;
+    if (radius * 2.0f > w) radius = w * 0.5f;
+    if (radius < 0.0f) radius = 0.0f;
+    int left = (int)floorf(x), right = (int)ceilf(x + w);
+    int rows = (int)ceilf(h - 0.001f);
+    if (rows > max_rows) rows = max_rows;
+    float cy = h - radius;                      /* the corner centers' depth */
+    for (int y = 0; y < rows; y++) {
+        int a = left, b = right;
+        float top = (float)y;                   /* a row is widest at its top */
+        if (radius > 0.0f && top > cy) {
+            float dy = top - cy;
+            float hc = dy >= radius ? 0.0f : sqrtf(radius * radius - dy * dy);
+            a = (int)floorf(x + radius - hc) - 1;          /* one pixel of antialiasing margin */
+            b = (int)ceilf(x + w - radius + hc) + 1;
+            if (a < left) a = left;
+            if (b > right) b = right;
+            if (b < a) b = a;
+        }
+        x0[y] = a;
+        x1[y] = b;
+    }
+    return rows;
+}
+
 /* ---- font metrics (minimal sfnt table lookup) ---- */
 
 static uint32_t ls__be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }

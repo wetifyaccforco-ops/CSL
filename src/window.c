@@ -152,26 +152,45 @@ bool ls_monitor_info(HMONITOR mon, ls_recti *work, UINT *dpi) {
     return true;
 }
 
-bool ls_overlay_set_region(ls_overlay *o, int x, int y, int w, int h, int radius) {
+bool ls_overlay_set_region(ls_overlay *o, float x, float w, float h, float radius) {
     if (!o->hwnd) return false;
-    if (o->rgn_valid && o->rgn_x == x && o->rgn_y == y && o->rgn_w == w && o->rgn_h == h && o->rgn_r == radius) return true;
-    /* Square top corners: the rounded rectangle starts above the window, so
-     * only its lower corners fall inside. */
-    HRGN rgn = CreateRoundRectRgn(x, y - 2 * radius - 2, x + w + 1, y + h + 1, 2 * radius, 2 * radius);
-    if (!rgn) return false;
-    /* Clip to the island's own rectangle: the part above the window is never
-     * visible, and keeping it would make the region's bounds (GetWindowRgnBox,
-     * accessibility and test tools) report a shape that starts above the screen. */
-    HRGN clip = CreateRectRgn(x, y, x + w, y + h);
-    if (!clip || CombineRgn(rgn, rgn, clip, RGN_AND) == ERROR) {
-        if (clip) DeleteObject(clip);
-        DeleteObject(rgn);
-        return false;
+    if (o->rgn_valid && o->rgn_x == x && o->rgn_w == w && o->rgn_h == h && o->rgn_r == radius) return true;
+    /* The region is built from pixel rows that contain every pixel the
+     * antialiased shape touches (plus one pixel of margin). A region that
+     * follows the shape exactly (CreateRoundRectRgn) is binary: it cuts the
+     * partially covered edge pixels away, which is what made the curved edge
+     * of the compact indicator look jagged. The margin pixels the region now
+     * keeps carry the renderer's fractional alpha (or none), and the layered
+     * window composites them with per-pixel alpha. */
+    static int x0[LS_REGION_MAX_ROWS], x1[LS_REGION_MAX_ROWS];
+    int rows = ls_island_region_rows(x, w, h, radius, LS_REGION_MAX_ROWS, x0, x1);
+    if (rows <= 0) return false;
+    static BYTE buf[sizeof(RGNDATAHEADER) + sizeof(RECT) * LS_REGION_MAX_ROWS];
+    RGNDATA *rd = (RGNDATA *)buf;
+    RECT *rc = (RECT *)rd->Buffer;
+    int n = 0;
+    RECT bound = { 0x7fffffff, 0x7fffffff, -0x7fffffff, -0x7fffffff };
+    for (int y = 0; y < rows; y++) {
+        if (x1[y] <= x0[y]) continue;
+        rc[n].left = x0[y]; rc[n].right = x1[y]; rc[n].top = y; rc[n].bottom = y + 1;
+        if (rc[n].left < bound.left) bound.left = rc[n].left;
+        if (rc[n].right > bound.right) bound.right = rc[n].right;
+        if (y < bound.top) bound.top = y;
+        if (y + 1 > bound.bottom) bound.bottom = y + 1;
+        n++;
     }
-    DeleteObject(clip);
+    if (n == 0) return false;
+    memset(&rd->rdh, 0, sizeof rd->rdh);
+    rd->rdh.dwSize = sizeof(RGNDATAHEADER);
+    rd->rdh.iType = RDH_RECTANGLES;
+    rd->rdh.nCount = (DWORD)n;
+    rd->rdh.nRgnSize = (DWORD)(sizeof(RECT) * (size_t)n);
+    rd->rdh.rcBound = bound;
+    HRGN rgn = ExtCreateRegion(NULL, (DWORD)(sizeof(RGNDATAHEADER) + sizeof(RECT) * (size_t)n), rd);
+    if (!rgn) return false;
     if (!SetWindowRgn(o->hwnd, rgn, FALSE)) { DeleteObject(rgn); return false; }   /* the system owns it on success */
     o->rgn_valid = true;
-    o->rgn_x = x; o->rgn_y = y; o->rgn_w = w; o->rgn_h = h; o->rgn_r = radius;
+    o->rgn_x = x; o->rgn_w = w; o->rgn_h = h; o->rgn_r = radius;
     return true;
 }
 

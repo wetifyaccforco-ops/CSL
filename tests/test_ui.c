@@ -323,6 +323,64 @@ TEST(idle_island_at_every_dpi) {
     }
 }
 
+/* The compact indicator's curved edge keeps its antialiasing: the window
+ * region (ls_island_region_rows, what the overlay passes to SetWindowRgn)
+ * contains every pixel the renderer covers, the partially covered pixels along
+ * the curve survive it, and the region is no more than the shape plus a
+ * two-pixel fringe. A region that followed the ideal shape pixel by pixel
+ * (the earlier CreateRoundRectRgn) would cut those pixels away. */
+TEST(idle_curve_is_antialiased_and_inside_the_region) {
+    float scales[] = { 1.0f, 1.25f, 1.5f, 2.0f };
+    for (int i = 0; i < 4; i++) {
+        harness h;
+        CHECK(h_init(&h, scales[i]));
+        ls_view v = view2(0, palette_dark(ACCENT_BLUE));
+        h_settle(&h, &v);
+        float s = h.scale;
+        ls_rectf is = h.last.island;
+        static int x0[LS_REGION_MAX_ROWS], x1[LS_REGION_MAX_ROWS];
+        int rows = ls_island_region_rows(is.x * s, is.w * s, is.h * s, h.last.island_radius * s, LS_REGION_MAX_ROWS, x0, x1);
+        CHECK(rows == (int)ceilf(is.h * s - 0.001f));
+        int fill = h_px(&h, h.cw * 0.5f, 1.0f)[3];
+        int outside = 0, fractional = 0, clipped_by_exact = 0, max_fringe = 0;
+        for (int y = 0; y < h.h; y++) {
+            int first = -1, last = -1;
+            for (int x = 0; x < h.w; x++) {
+                int a = h.px[((size_t)y * h.w + x) * 4 + 3];
+                if (!a) continue;
+                if (first < 0) first = x;
+                last = x;
+                if (y >= rows || x < x0[y] || x >= x1[y]) outside++;
+                if (y >= (int)(is.h * s * 0.5f) && a > 8 && a < fill - 8) {
+                    fractional++;
+                    if (!ls_in_island_shape(is, h.last.island_radius, (x + 0.5f) / s, (y + 0.5f) / s)) clipped_by_exact++;
+                }
+            }
+            if (y < rows && first >= 0) {
+                int f = first - x0[y] > x1[y] - 1 - last ? first - x0[y] : x1[y] - 1 - last;
+                if (f > max_fringe) max_fringe = f;
+            }
+        }
+        printf("    scale %.2f: fill alpha %d, %d partially covered pixels on the curve (%d outside the exact shape), "
+               "%d outside the region, widest empty fringe %d px\n", s, fill, fractional, clipped_by_exact, outside, max_fringe);
+        CHECK(outside == 0);                         /* the region never clips a painted pixel */
+        CHECK(fractional >= (int)(12 * s));          /* the curve is antialiased, not stair-stepped */
+        CHECK(clipped_by_exact > 0);                 /* those an exact-shape region would have cut */
+        CHECK(max_fringe <= 2);                      /* hit testing stays the shape plus a hairline */
+        /* the expanded island: same rule, every painted pixel inside its region */
+        h_expand(&h, &v);
+        is = h.last.island;
+        rows = ls_island_region_rows(is.x * s, is.w * s, is.h * s, h.last.island_radius * s, LS_REGION_MAX_ROWS, x0, x1);
+        int outside_open = 0;
+        for (int y = 0; y < h.h; y++)
+            for (int x = 0; x < h.w; x++)
+                if (h.px[((size_t)y * h.w + x) * 4 + 3] && (y >= rows || x < x0[y] || x >= x1[y])) outside_open++;
+        CHECK(h.last.state == LS_ISLAND_INTERACTIVE && is.w > 100.0f);
+        CHECK(outside_open == 0);
+        h_free(&h);
+    }
+}
+
 TEST(idle_shows_only_the_active_language_centered) {
     float dpis[] = { 1.0f, 1.5f, 2.0f };
     for (int d = 0; d < 3; d++) {
@@ -1550,6 +1608,7 @@ int main(int argc, char **argv) {
     g_res = argv[1];
     g_out_dir = argc > 2 ? argv[2] : NULL;
     RUN(idle_island_at_every_dpi);
+    RUN(idle_curve_is_antialiased_and_inside_the_region);
     RUN(idle_shows_only_the_active_language_centered);
     RUN(idle_is_translucent_open_is_nearly_opaque);
     RUN(quick_pass_does_not_open);

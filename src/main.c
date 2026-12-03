@@ -303,10 +303,9 @@ static void ls__render(void) {
     const cui_draw_data *dd = cui_get_draw_data(g.ui);
     if (ls_overlay_resize_bitmap(&g.ov, dd->width_px, dd->height_px)) {
         cui_sw_render(g.sw, dd, g.ov.bits, g.ov.w, g.ov.h, g.ov.w * 4, CUI_SW_BGRA);
-        /* Region = the island as drawn, so input and pixels always agree. */
-        int rx = (int)(res.island.x * scale + 0.5f), rw = (int)((res.island.x + res.island.w) * scale + 0.5f) - rx;
-        int rh = (int)(res.island.h * scale + 0.5f);
-        ls_overlay_set_region(&g.ov, rx, 0, rw, rh, (int)(res.island_radius * scale + 0.5f));
+        /* Region = the island as drawn plus its antialiased edge, so input and pixels agree
+         * and the edge coverage is never clipped. */
+        ls_overlay_set_region(&g.ov, res.island.x * scale, res.island.w * scale, res.island.h * scale, res.island_radius * scale);
         int x, y;
         ls_place_ex(g.work, g.ov.w, scale, (ls_position)g.settings.position, &x, &y);
         ls_overlay_present(&g.ov, x, y, 255);
