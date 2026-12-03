@@ -354,11 +354,11 @@ static bool ls__sel_pos(ls__ctx *x, int *s, int *e) {
 
 /* Waits (bounded) until the selection is [s, e): providers apply it asynchronously. */
 static bool ls__wait_sel(ls__ctx *x, int s, int e, DWORD ms) {
-    DWORD t0 = GetTickCount();
+    ULONGLONG t0 = GetTickCount64();
     for (;;) {
         int a = -1, b = -1;
         if (ls__sel_pos(x, &a, &b) && a == s && b == e) return true;
-        if (GetTickCount() - t0 >= ms) return false;
+        if (GetTickCount64() - t0 >= ms) return false;
         Sleep(10);
     }
 }
@@ -657,9 +657,9 @@ static ls_replace_status ls__op_replace(void) {
     }
     /* 4. the keys of the shortcut must be up: typing with Ctrl or Alt held would be a shortcut */
     {
-        DWORD t0 = GetTickCount();
+        ULONGLONG t0 = GetTickCount64();
         while (ls__modifiers_down()) {
-            if (GetTickCount() - t0 > 1000) { st = LS_REPLACE_FAILED; goto done; }
+            if (GetTickCount64() - t0 > 1000) { st = LS_REPLACE_FAILED; goto done; }
             Sleep(10);
         }
     }
@@ -686,7 +686,7 @@ static ls_replace_status ls__op_replace(void) {
     st = LS_REPLACE_UNVERIFIED;
     {
         int new_end = x->start + ls__clusters(with, wn);
-        DWORD t0 = GetTickCount();
+        ULONGLONG t0 = GetTickCount64();
         for (;;) {
             int n1 = -1, n2 = -1, n3 = -1;
             bool ok = ls__read_into(&c, x->start, new_end, now, LS_SEL_MAX + 1, &n1) && n1 == wn && !memcmp(now, with, (size_t)wn * sizeof(wchar_t)) &&
@@ -697,7 +697,7 @@ static ls_replace_status ls__op_replace(void) {
                      !memcmp(chk, after, (size_t)an * sizeof(wchar_t));
             }
             if (ok) { st = LS_REPLACE_OK; break; }
-            if (GetTickCount() - t0 > LS__SETTLE_MS) break;
+            if (GetTickCount64() - t0 > LS__SETTLE_MS) break;
             Sleep(15);
         }
     }
@@ -778,9 +778,9 @@ static bool ls__start(void) {
 /* Takes the request slot; false when the worker still serves an abandoned request. */
 static bool ls__acquire(DWORD wait_ms) {
     if (!ls__start()) return false;
-    DWORD t0 = GetTickCount();
+    ULONGLONG t0 = GetTickCount64();
     while (InterlockedCompareExchange(&W.busy, 1, 0) != 0) {
-        if (GetTickCount() - t0 >= wait_ms) return false;
+        if (GetTickCount64() - t0 >= wait_ms) return false;
         WaitForSingleObject(W.done, 5);
         Sleep(1);
     }
