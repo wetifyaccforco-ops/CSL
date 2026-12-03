@@ -62,8 +62,9 @@ static const GUID LS_IID_ValuePattern = { 0xa94cd8b1, 0x0844, 0x4cd6, { 0x9d, 0x
 
 #define LS__CAP           LS_EDIT_MAX     /* positions beyond this are refused */
 #define LS__TIMEOUT_MS    1500
-#define LS__REPLACE_MS    4000
+#define LS__REPLACE_MS    5000
 #define LS__SETTLE_MS     1200            /* asynchronous providers: selection and text updates */
+#define LS__TYPED_MS      2000            /* typed text reaching the provider (a busy browser renderer) */
 #define LS__AROUND        24              /* characters checked on each side of a replacement */
 
 typedef enum ls__op {
@@ -657,7 +658,7 @@ static bool ls__op_probe(void) {
         e->tier = LS_TIER_D;
         W.probe_exit = ro_known ? 9 : 8;
         /* Chromium's page document while the focus moves to an editor in it (its tree catching up) */
-        W.warming = chromium && ctype == LS__TYPE_DOCUMENT && !ro_known;
+        W.warming = chromium && ctype == LS__TYPE_DOCUMENT && (!ro_known || ro);   /* the page itself, not an editor */
         return true;
     }
     wchar_t exe[64];
@@ -927,7 +928,7 @@ static ls_replace_status ls__op_replace(void) {
                 (void)ls__refresh_doc(&c);
                 if (ls__read_into(&c, sa, want, now, LS_SEL_MAX + 1, &got2) && got2 == wl &&
                     !memcmp(now, with + sw[i].s, (size_t)wl * sizeof(wchar_t))) break;
-                if (GetTickCount64() - t0 > LS__SETTLE_MS) {
+                if (GetTickCount64() - t0 > LS__TYPED_MS) {
                     W.fail_extra = W.fail_at * 1000000 + (g__last_a < 0 ? 999 : g__last_a % 1000) * 1000 + (g__last_b < 0 ? 999 : g__last_b % 1000);
                     LS__FAIL(61);
                     st = LS_REPLACE_UNVERIFIED;
@@ -954,7 +955,7 @@ static ls_replace_status ls__op_replace(void) {
                 ok = n3 == an && ac == after_chars && !memcmp(chk, after, (size_t)an * sizeof(wchar_t));
             }
             if (ok) { st = LS_REPLACE_OK; break; }
-            if (GetTickCount64() - t0 > LS__SETTLE_MS) {
+            if (GetTickCount64() - t0 > LS__TYPED_MS) {
                 W.fail_extra = ls__code2(n1) * 1000000 + ls__code2(n2) * 10000 + ls__code2(n3) * 100 + ls__code2(ac);
                 if (n1 == wn && n2 < 0) {
                     /* the new text read back differs: where, and what kind of
@@ -1193,14 +1194,14 @@ static ls_replace_status ls__ia2_op_replace(void) {
         ULONGLONG t0 = GetTickCount64();
         for (;;) {
             if (ls__ia2_read(sa, sa + wl, now, LS_SEL_MAX + 1) == wl && !memcmp(now, with + sw[i].s, (size_t)wl * sizeof(wchar_t))) break;
-            if (GetTickCount64() - t0 > LS__SETTLE_MS) { LS__FAIL(89); st = LS_REPLACE_UNVERIFIED; goto done; }
+            if (GetTickCount64() - t0 > LS__TYPED_MS) { LS__FAIL(89); st = LS_REPLACE_UNVERIFIED; goto done; }
             Sleep(15);
         }
     }
     /* 5. verify once: the new text in place, the surroundings unchanged */
     st = LS_REPLACE_UNVERIFIED;
     {
-        int new_end = x->start + wn, pre = x->start - bn;
+        int new_end = x->start + wn, pre = x->start - bn, last_t2 = -2;
         ULONGLONG t0 = GetTickCount64();
         for (;;) {
             int n = ls__ia2_read_raw(pre, new_end + an, chk, (int)(sizeof chk / sizeof chk[0]));
@@ -1212,8 +1213,14 @@ static ls_replace_status ls__ia2_op_replace(void) {
                 int t2 = -1;
                 if (ls__ia2_open(&c, &ia)) { t2 = ls_ia2_count(&ia); ls__ia2_end(&c, &ia); }
                 if (t2 == total + wn - x->len) { st = LS_REPLACE_OK; break; }
+                last_t2 = t2;
             }
-            if (GetTickCount64() - t0 > LS__SETTLE_MS) { W.fail_extra = n; LS__FAIL(90); break; }
+            if (GetTickCount64() - t0 > LS__TYPED_MS) {
+                /* units read around the new text, and the editor's length after (and expected) */
+                W.fail_extra = (n < 0 ? 999 : n % 1000) * 1000000 + (last_t2 < 0 ? 999 : last_t2 % 1000) * 1000 + (total + wn - x->len) % 1000;
+                LS__FAIL(90);
+                break;
+            }
             Sleep(15);
         }
     }
