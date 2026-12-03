@@ -123,7 +123,14 @@ void ls_fix_manual(ls_fix *f, ls_lang target, const ls_layout_list *list, HKL cu
     f->state = LS_FIX_DECLINED;
     if (!ls_lexicon_load()) { f->reason = "Language data missing"; return; }
     if (!ls__eligible(f, NULL, false)) return;
-    if (!f->ed.can_get_selection || !ls_editor_get_selection(&f->ed, &f->sel)) { f->reason = "Cannot read the selection"; return; }
+    bool got = f->ed.can_get_selection && ls_editor_get_selection(&f->ed, &f->sel);
+    if (!got && f->ed.kind == LS_EDITOR_UIA) {
+        /* a browser builds its accessibility tree when it is first asked: one more look */
+        Sleep(200);
+        got = ls__eligible(f, NULL, false) && f->ed.can_get_selection && ls_editor_get_selection(&f->ed, &f->sel);
+        if (!got && f->reason) return;
+    }
+    if (!got) { f->reason = "Cannot read the selection"; return; }
     if (f->sel.len == 0) { f->state = LS_FIX_NOTHING; f->reason = "Select text first"; return; }
 
     char in[LS_CORR_MAX];

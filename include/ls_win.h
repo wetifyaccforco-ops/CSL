@@ -154,6 +154,7 @@ void ls_overlay_set_tooltips(ls_overlay *o, const ls_layout_list *list, const ls
 #define LS_WM_SHOW      (WM_APP + 2)   /* another instance asks this one to show */
 #define LS_WM_SETTINGS      (WM_APP + 3)  /* open the settings window (also used by the tests) */
 #define LS_WM_SETTINGS_PAGE (WM_APP + 4)  /* wParam: page to show (tests: screenshots of every page) */
+#define LS_WM_DIAG          (WM_APP + 5)  /* tests: outcome codes of the last correction (never text); wParam: which */
 
 enum {
     LS_CMD_TOGGLE = 1001, LS_CMD_STARTUP = 1002, LS_CMD_EXIT = 1003,
@@ -292,7 +293,7 @@ ls_replace_status ls_uia_replace(const ls_editor *e, const ls_selection *expect,
 void ls_uia_warm(void);
 void ls_uia_shutdown(void);
 /* Provider latency, for the measurements (no text). */
-typedef struct ls_uia_stats { long calls, timeouts, failures; double last_ms, max_ms, total_ms; } ls_uia_stats;
+typedef struct ls_uia_stats { long calls, timeouts, failures; double last_ms, max_ms, total_ms; int last_fail, last_extra; } ls_uia_stats;
 void ls_uia_get_stats(ls_uia_stats *out);
 
 /* Sensitive-field hints in an accessible name, id or description (lower

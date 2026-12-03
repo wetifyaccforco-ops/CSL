@@ -1,7 +1,9 @@
 # Architecture
 
-One process, one UI thread, one message loop. No hooks into other processes,
-no injection, no network. Modules by responsibility:
+One process, one UI thread, one message loop, plus one UI Automation worker
+thread (Phase 06) that makes every accessibility-provider call so the UI thread
+never waits on another application for longer than a bounded timeout. No hooks
+into other processes, no injection, no network. Modules by responsibility:
 
 | Concern | Module | Notes |
 |---|---|---|
@@ -15,8 +17,10 @@ no injection, no network. Modules by responsibility:
 | Settings window | `src/settings_ui.c`, `src/settings_win.c` | an ordinary activating window on the same thread and message loop (no second process or thread, no modal loop) with its own CUI context and software renderer, created on open and destroyed on close; seven pages; live preview reuses `ls_ui_frame` |
 | Keyboard layouts | `src/keyboard.c` | enumeration, detection on the foreground focus thread, `WM_INPUTLANGCHANGEREQUEST`, verification |
 | Linguistic correction | `src/keymap.c`, `src/lexicon.c`, `src/correct.c` | pure C, no Windows: verified layout tables, compact lexicon, normalization, protected patterns, segments, decision classes |
-| Editor eligibility and access | `src/editor.c` | capability model; Win32 Edit/RichEdit adapter (selection by lines, undoable replacement, verification); unknown controls fail closed |
-| Text observation | `src/main.c` (`ls__on_text_event`) | only while smart correction is on (and not paused, and the visibility mode and fullscreen state allow it: not Hidden, not fullscreen): out-of-context WinEvents for value and caret changes of the focused control (own process skipped), configurable typing pause (default 700 ms); then a bounded read of the caret line (256 characters) |
+| Editor eligibility and access | `src/editor.c` | capability model with tiers A-D (`ls_tier`); Win32 Edit/RichEdit adapter (selection by lines, undoable replacement, verification); every other focused control goes to the UI Automation adapter; unknown controls fail closed. Editor positions: UTF-16 units for Win32, provider characters for UIA (`ls_editor_read_range`, `ls_editor_advance`) |
+| UI Automation adapter (Phase 06) | `src/uia.c` | Chromium and other accessible editors through `IUIAutomation` in C (COBJMACROS) on a dedicated MTA worker (bounded waits 1.5 s / 4 s, provider timeouts 1 s / 1.2 s, abandoned requests make later ones fail fast); focused element identity by runtime id, re-read for every operation; fail-closed eligibility (IsPassword, sensitive hints, Edit/Document/ComboBox with TextPattern and a writable ValuePattern); positions by moving range endpoints (no text read), grapheme clusters mapped by `ls_u16_cluster_next` and verified; replacement = verified exact-range `Select()` + Unicode `SendInput` per line (never Enter, Backspace, Select All, Ctrl+Z, clipboard), then read-back verification of the text and 24 characters on each side. See docs/editor-compatibility.md |
+| Text observation | `src/main.c` (`ls__on_text_event`) | only while smart correction is on (and not paused, and the visibility mode and fullscreen state allow it: not Hidden, not fullscreen): out-of-context WinEvents for value and caret changes, text selection changes and the IAccessible2 text events (0x118-0x11F) of the focused control or of windows inside the foreground window (own process skipped), configurable typing pause (default 700 ms); then a bounded read of the caret line (256 characters). After a foreground change, one bounded UIA query of the focused element (Chromium builds its accessibility tree for a client that asks) |
+| Window region (Phase 05 fix) | `src/logic.c` (`ls_island_region_rows`), `src/window.c` | the region is built from pixel rows that contain every pixel the antialiased shape touches plus one pixel; an exact-shape region (`CreateRoundRectRgn`, before) clipped the partially covered edge pixels and made the compact semicircle look jagged |
 | Replacement and undo | `src/fixer.c` | bounded transactions; one separator space folded into the same replacement at a typing boundary (reused if present, none before punctuation); explicit collapsed caret at the logical end; text and layout outcomes reported separately; one-step Instant Undo (text, separator and caret) kept in memory for 120 s |
 | Shortcuts | `src/main.c` | `RegisterHotKey` with `MOD_NOREPEAT`; a new shortcut is applied only after Windows accepts it, otherwise the previous one stays; Accept and Dismiss registered only while a suggestion is shown; all paused while a new shortcut is being recorded |
 | Tray | `src/tray.c` | the three Island visibility modes (current one checked) and Exit only; a click on the icon toggles Hidden and the preferred visible mode |

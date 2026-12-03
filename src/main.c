@@ -116,6 +116,7 @@ static struct {
     bool seen_password, seen_restricted, seen_code;
     const char *seen_type;
     HWINEVENTHOOK text2_hook, ia2_hook;
+    int diag_replace, diag_undo, diag_manual;   /* outcome codes for the tests (LS_WM_DIAG) */
     char quiet_text[16];
     char platform[64];
     UINT pointer_ms;            /* current polling interval */
@@ -593,7 +594,20 @@ static void ls__fix_result_layout(bool switched) {
     ls__show_result(msg, switched);
 }
 
+/* A reason as a number for LS_WM_DIAG (index + 1 in this list, 99 unknown). */
+static int ls__reason_code(const char *r) {
+    static const char *const known[] = {
+        "No text field", "Protected field", "Restricted application", "Not supported in this app", "Read-only field",
+        "Paused for this app", "Cannot read the selection", "Select text first", "Selection too long", "Choose English or Persian",
+        "Needs English and Persian layouts", "Nothing to correct", "Result too long", "Language data missing", "Nothing to undo",
+        "Undo expired", "Different window", "Text changed since", "Cannot select", "Undone", "Undo not verified", NULL };
+    if (!r) return 0;
+    for (int i = 0; known[i]; i++) if (!strcmp(r, known[i])) return i + 1;
+    return 99;
+}
+
 static void ls__fix_after_replace(ls_replace_status st) {
+    g.diag_replace = (int)st + 1;
     switch (st) {
     case LS_REPLACE_OK: break;
     case LS_REPLACE_UNVERIFIED: ls__show_result("Not verified - check the text", false); return;
@@ -640,6 +654,7 @@ static void ls__fix_start(ls_lang target) {
     ls__clear_notice();
     ls_fix_manual(&g.fix, target, &g.layouts, t.hkl);
     ls__remember_editor(&g.fix.ed);
+    g.diag_manual = (int)g.fix.state * 100 + ls__reason_code(g.fix.reason);
     g.fix.previous_hkl = t.hkl;
     if (g.fix.state == LS_FIX_READY) ls__fix_after_replace(ls_fix_apply(&g.fix));
     else if (g.fix.state == LS_FIX_PREVIEW) ls__show_suggestion();
@@ -673,6 +688,7 @@ static void ls__undo(void) {
     HKL back = NULL;
     const char *reason = "";
     bool ok = ls_fix_undo(&back, &reason);
+    g.diag_undo = ls__reason_code(reason);
     if (ok && back) {
         int idx = ls_kb_index_of(&g.layouts, back);
         if (idx >= 0) ls__request_switch(idx);
@@ -1192,6 +1208,25 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case LS_WM_SETTINGS_PAGE:
         ls_settings_window_show_page(&g.win, (int)wp);
         return 0;
+    case LS_WM_DIAG: {
+        /* outcome codes for the tests (no text): 0/1 the UI Automation adapter's last
+         * failure point and detail, 2 the last replacement status + 1, 3 the last
+         * undo reason, 4 the last manual correction state * 100 + reason, 5/6/7
+         * provider calls, timeouts and the longest call (ms) */
+        ls_uia_stats us;
+        ls_uia_get_stats(&us);
+        switch (wp) {
+        case 0: return us.last_fail;
+        case 1: return us.last_extra;
+        case 2: return g.diag_replace;
+        case 3: return g.diag_undo;
+        case 4: return g.diag_manual;
+        case 5: return us.calls;
+        case 6: return us.timeouts;
+        case 7: return (LRESULT)us.max_ms;
+        default: return -1;
+        }
+    }
     case WM_TIMER:
         if (wp == LS_TIMER_POLL) {
             if (++g.poll_count % LS_LIST_EVERY == 0 && ls__refresh_layouts()) ls__render();

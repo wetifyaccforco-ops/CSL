@@ -86,10 +86,14 @@ static struct {
     wchar_t text[LS_SEL_MAX + 2];
     int text_len;
     ls_replace_status rs;
-    /* stats */
+    /* stats and diagnostics (codes only) */
+    int fail_at, fail_extra;
     ls_uia_stats stats;
     LARGE_INTEGER qpf;
 } W;
+
+/* Where the last request failed (a code, never text), for diagnostics. */
+#define LS__FAIL(code) (W.fail_at = (code))
 
 /* ---------------------------------------------------------------------
  * hints (pure, also used by the tests)
@@ -217,11 +221,11 @@ static void ls__close(ls__ctx *x) {
  * still not a password field. */
 static bool ls__open(const ls_editor *e, ls__ctx *x) {
     memset(x, 0, sizeof *x);
-    if (!W.uia || e->kind != LS_EDITOR_UIA || e->rid_len <= 0 || !ls__same_window(e)) return false;
-    if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &x->el)) || !x->el) return false;
+    if (!W.uia || e->kind != LS_EDITOR_UIA || e->rid_len <= 0 || !ls__same_window(e)) { LS__FAIL(1); return false; }
+    if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &x->el)) || !x->el) { LS__FAIL(2); return false; }
     int rid[LS_UIA_RID_MAX];
     int n = ls__rid(x->el, rid, LS_UIA_RID_MAX);
-    if (n != e->rid_len || memcmp(rid, e->rid, (size_t)n * sizeof(int)) != 0) { ls__close(x); return false; }
+    if (n != e->rid_len || memcmp(rid, e->rid, (size_t)n * sizeof(int)) != 0) { LS__FAIL(3); ls__close(x); return false; }
     BOOL pw = TRUE;
     if (FAILED(IUIAutomationElement_get_CurrentIsPassword(x->el, &pw)) || pw) { ls__close(x); return false; }
     if (FAILED(IUIAutomationElement_GetCurrentPatternAs(x->el, LS__PATTERN_TEXT, &LS_IID_TextPattern, (void **)&x->tp)) || !x->tp) {
@@ -256,20 +260,52 @@ static int ls__cmp(IUIAutomationTextRange *a, enum TextPatternRangeEndpoint ea, 
     return c;
 }
 
+/* No text between from.ep1 and to.ep2 (from.ep1 <= to.ep2): two positions a
+ * provider orders differently although nothing lies between them (Chromium:
+ * the same caret position on the text leaf and on the field). */
+static bool ls__nothing_between(IUIAutomationTextRange *from, enum TextPatternRangeEndpoint e1, IUIAutomationTextRange *to,
+                                enum TextPatternRangeEndpoint e2) {
+    IUIAutomationTextRange *r = ls__point(from, e1);
+    bool empty = false;
+    if (r && SUCCEEDED(IUIAutomationTextRange_MoveEndpointByRange(r, TextPatternRangeEndpoint_End, to, e2))) {
+        BSTR b = NULL;
+        if (SUCCEEDED(IUIAutomationTextRange_GetText(r, 4, &b))) {
+            empty = !b || SysStringLen(b) == 0;
+            if (b) SysFreeString(b);
+        }
+    }
+    ls__rel(r);
+    return empty;
+}
+
+/* a.ep lies inside the editor: not before its start, not after its end. */
+static bool ls__inside(IUIAutomationTextRange *a, enum TextPatternRangeEndpoint ep, IUIAutomationTextRange *doc) {
+    bool ok = true;
+    int c = ls__cmp(a, ep, doc, TextPatternRangeEndpoint_Start, &ok);
+    if (!ok) return false;
+    if (c < 0 && !ls__nothing_between(a, ep, doc, TextPatternRangeEndpoint_Start)) return false;
+    c = ls__cmp(a, ep, doc, TextPatternRangeEndpoint_End, &ok);
+    if (!ok) return false;
+    if (c > 0 && !ls__nothing_between(doc, TextPatternRangeEndpoint_End, a, ep)) return false;
+    return true;
+}
+
 /* Characters from the editor's start to the degenerate range p, without
  * reading text; -1 beyond LS__CAP or when it cannot be established. */
 static int ls__offset(IUIAutomationTextRange *doc, IUIAutomationTextRange *p) {
     bool ok = true;
-    if (ls__cmp(p, TextPatternRangeEndpoint_Start, doc, TextPatternRangeEndpoint_Start, &ok) < 0 || !ok) return -1;
-    if (ls__cmp(p, TextPatternRangeEndpoint_Start, doc, TextPatternRangeEndpoint_End, &ok) > 0 || !ok) return -1;
+    if (!ls__inside(p, TextPatternRangeEndpoint_Start, doc)) { LS__FAIL(11); return -1; }
     IUIAutomationTextRange *r = ls__point(p, TextPatternRangeEndpoint_Start);
-    if (!r) return -1;
+    if (!r) { LS__FAIL(12); return -1; }
     int moved = 0, result = -1;
     if (SUCCEEDED(IUIAutomationTextRange_MoveEndpointByUnit(r, TextPatternRangeEndpoint_Start, TextUnit_Character, -(LS__CAP + 1), &moved))) {
         int n = -moved;
         int c = ls__cmp(r, TextPatternRangeEndpoint_Start, doc, TextPatternRangeEndpoint_Start, &ok);
+        if (ok && c > 0 && n <= LS__CAP && ls__nothing_between(doc, TextPatternRangeEndpoint_Start, r, TextPatternRangeEndpoint_Start)) c = 0;
+        if (ok && c < 0 && ls__nothing_between(r, TextPatternRangeEndpoint_Start, doc, TextPatternRangeEndpoint_Start)) c = 0;
         if (ok && c == 0) {
             result = n <= LS__CAP ? n : -1;
+            if (result < 0) LS__FAIL(13);
         } else if (ok && c < 0 && n <= LS__CAP) {
             /* the provider let the range leave the editor: subtract what lies before it */
             IUIAutomationTextRange *q = ls__point(doc, TextPatternRangeEndpoint_Start);
@@ -277,8 +313,13 @@ static int ls__offset(IUIAutomationTextRange *doc, IUIAutomationTextRange *p) {
             if (q && SUCCEEDED(IUIAutomationTextRange_MoveEndpointByUnit(q, TextPatternRangeEndpoint_Start, TextUnit_Character, -(LS__CAP + 1), &m)) &&
                 ls__cmp(q, TextPatternRangeEndpoint_Start, r, TextPatternRangeEndpoint_Start, &ok) == 0 && ok && -m <= n)
                 result = n + m;
+            else LS__FAIL(14);
             ls__rel(q);
+        } else {
+            LS__FAIL(15);
         }
+    } else {
+        LS__FAIL(16);
     }
     ls__rel(r);
     return result;
@@ -286,23 +327,24 @@ static int ls__offset(IUIAutomationTextRange *doc, IUIAutomationTextRange *p) {
 
 /* The range [a, b) of the editor in characters, verified to lie inside it. */
 static IUIAutomationTextRange *ls__range_at(IUIAutomationTextRange *doc, int a, int b) {
-    if (a < 0 || b < a || b > LS__CAP) return NULL;
+    if (a < 0 || b < a || b > LS__CAP) { LS__FAIL(21); return NULL; }
     IUIAutomationTextRange *r = ls__point(doc, TextPatternRangeEndpoint_Start);
-    if (!r) return NULL;
+    if (!r) { LS__FAIL(22); return NULL; }
     int m = 0;
-    bool ok = true;
     if (a > 0) {
         if (FAILED(IUIAutomationTextRange_MoveEndpointByUnit(r, TextPatternRangeEndpoint_End, TextUnit_Character, a, &m)) || m != a ||
             FAILED(IUIAutomationTextRange_MoveEndpointByRange(r, TextPatternRangeEndpoint_Start, r, TextPatternRangeEndpoint_End))) {
+            LS__FAIL(23);
             ls__rel(r);
             return NULL;
         }
     }
     if (b > a && (FAILED(IUIAutomationTextRange_MoveEndpointByUnit(r, TextPatternRangeEndpoint_End, TextUnit_Character, b - a, &m)) || m != b - a)) {
+        LS__FAIL(24);
         ls__rel(r);
         return NULL;
     }
-    if (ls__cmp(r, TextPatternRangeEndpoint_End, doc, TextPatternRangeEndpoint_End, &ok) > 0 || !ok) { ls__rel(r); return NULL; }
+    if (!ls__inside(r, TextPatternRangeEndpoint_End, doc)) { LS__FAIL(25); ls__rel(r); return NULL; }
     return r;
 }
 
@@ -312,7 +354,12 @@ static int ls__text_of(IUIAutomationTextRange *r, int chars, wchar_t *out, int c
     if (FAILED(IUIAutomationTextRange_GetText(r, cap, &b))) return -1;
     int n = ls__take_text(b, out, cap);
     if (n < 0) return -1;
-    if (chars >= 0 && ls__clusters(out, n) != chars) { SecureZeroMemory(out, (size_t)n * sizeof(wchar_t)); return -1; }
+    if (chars >= 0 && ls__clusters(out, n) != chars) {
+        W.fail_extra = n * 10000 + chars * 10 + 0;     /* units and characters, never the text */
+        LS__FAIL(41);
+        SecureZeroMemory(out, (size_t)n * sizeof(wchar_t));
+        return -1;
+    }
     return n;
 }
 
@@ -323,10 +370,9 @@ static IUIAutomationTextRange *ls__selection_range(IUIAutomationTextPattern *tp,
     IUIAutomationTextRange *r = NULL;
     if (SUCCEEDED(IUIAutomationTextRangeArray_get_Length(arr, &n)) && n == 1) IUIAutomationTextRangeArray_GetElement(arr, 0, &r);
     ls__rel(arr);
-    if (!r) return NULL;
-    bool ok = true;
-    if (ls__cmp(r, TextPatternRangeEndpoint_Start, doc, TextPatternRangeEndpoint_Start, &ok) < 0 ||
-        ls__cmp(r, TextPatternRangeEndpoint_End, doc, TextPatternRangeEndpoint_End, &ok) > 0 || !ok) {
+    if (!r) { LS__FAIL(31); return NULL; }
+    if (!ls__inside(r, TextPatternRangeEndpoint_Start, doc) || !ls__inside(r, TextPatternRangeEndpoint_End, doc)) {
+        LS__FAIL(32);
         ls__rel(r);                       /* the selection is not inside this editor */
         return NULL;
     }
@@ -506,6 +552,7 @@ static bool ls__op_select(void) {
     if (!ls__open(&W.ed, &x)) return false;
     IUIAutomationTextRange *r = ls__range_at(x.doc, W.a, W.b);
     bool ok = r && SUCCEEDED(IUIAutomationTextRange_Select(r)) && ls__wait_sel(&x, W.a, W.b, LS__SETTLE_MS);
+    if (!ok && r) LS__FAIL(71);
     ls__rel(r);
     ls__close(&x);
     return ok;
@@ -635,33 +682,33 @@ static ls_replace_status ls__op_replace(void) {
     int bn = 0, an = 0, after_chars = 0, nn = 0;
     /* 1. the same selection holding the same text */
     int a = -1, b = -1;
-    if (!ls__sel_pos(&c, &a, &b) || a != x->start || b != x->end) goto done;
+    if (!ls__sel_pos(&c, &a, &b) || a != x->start || b != x->end) { W.fail_extra = a * 10000 + b; LS__FAIL(51); goto done; }
     if (!ls__read_into(&c, x->start, x->end, now, LS_SEL_MAX + 1, &nn) || nn != x->len ||
-        memcmp(now, x->text, (size_t)nn * sizeof(wchar_t)) != 0) goto done;
+        memcmp(now, x->text, (size_t)nn * sizeof(wchar_t)) != 0) { LS__FAIL(52); goto done; }
     /* 2. the text around it, to check it is untouched afterwards */
     int pre = x->start > LS__AROUND ? x->start - LS__AROUND : 0;
-    if (!ls__read_into(&c, pre, x->start, before, (int)(sizeof before / sizeof before[0]), &bn)) goto done;
+    if (!ls__read_into(&c, pre, x->start, before, (int)(sizeof before / sizeof before[0]), &bn)) { LS__FAIL(53); goto done; }
     {
         IUIAutomationTextRange *p = ls__range_at(c.doc, x->end, x->end);
         int m = 0;
         bool ok = p && SUCCEEDED(IUIAutomationTextRange_MoveEndpointByUnit(p, TextPatternRangeEndpoint_End, TextUnit_Character, LS__AROUND, &m));
         if (ok) { after_chars = m; an = ls__text_of(p, m, after, (int)(sizeof after / sizeof after[0])); }
         ls__rel(p);
-        if (!ok || an < 0) goto done;
+        if (!ok || an < 0) { LS__FAIL(54); goto done; }
     }
     /* 3. line segments: the breaks must match and are never typed */
     int ko = ls__segments(x->text, x->len, so, 64), kw = ls__segments(with, wn, sw, 64);
-    if (ko <= 0 || ko != kw) { st = LS_REPLACE_UNSUPPORTED; goto done; }
+    if (ko <= 0 || ko != kw) { W.fail_extra = ko * 100 + kw; LS__FAIL(55); st = LS_REPLACE_UNSUPPORTED; goto done; }
     for (int i = 0; i < ko; i++) {
         int lo = so[i].be - so[i].bs, lw = sw[i].be - sw[i].bs;
-        if (lo != lw || memcmp(x->text + so[i].bs, with + sw[i].bs, (size_t)lo * sizeof(wchar_t)) != 0) { st = LS_REPLACE_UNSUPPORTED; goto done; }
-        if (so[i].e > so[i].s && sw[i].e == sw[i].s) { st = LS_REPLACE_UNSUPPORTED; goto done; }   /* would need a deletion */
+        if (lo != lw || memcmp(x->text + so[i].bs, with + sw[i].bs, (size_t)lo * sizeof(wchar_t)) != 0) { LS__FAIL(56); st = LS_REPLACE_UNSUPPORTED; goto done; }
+        if (so[i].e > so[i].s && sw[i].e == sw[i].s) { LS__FAIL(57); st = LS_REPLACE_UNSUPPORTED; goto done; }   /* would need a deletion */
     }
     /* 4. the keys of the shortcut must be up: typing with Ctrl or Alt held would be a shortcut */
     {
         ULONGLONG t0 = GetTickCount64();
         while (ls__modifiers_down()) {
-            if (GetTickCount64() - t0 > 1000) { st = LS_REPLACE_FAILED; goto done; }
+            if (GetTickCount64() - t0 > 1000) { LS__FAIL(58); st = LS_REPLACE_FAILED; goto done; }
             Sleep(10);
         }
     }
@@ -678,11 +725,11 @@ static ls_replace_status ls__op_replace(void) {
         bool ok = r && got == ol && (ol == 0 || !memcmp(now, x->text + so[i].s, (size_t)ol * sizeof(wchar_t)));
         if (ok) ok = SUCCEEDED(IUIAutomationTextRange_Select(r)) && ls__wait_sel(&c, sa, sb, LS__SETTLE_MS);
         ls__rel(r);
-        if (!ok || !ls__same_window(e)) { st = typed ? LS_REPLACE_UNVERIFIED : LS_REPLACE_TARGET_CHANGED; goto done; }
-        if (!ls__type(with + sw[i].s, wl)) { st = LS_REPLACE_UNVERIFIED; goto done; }
+        if (!ok || !ls__same_window(e)) { W.fail_extra = i * 100 + got; LS__FAIL(59); st = typed ? LS_REPLACE_UNVERIFIED : LS_REPLACE_TARGET_CHANGED; goto done; }
+        if (!ls__type(with + sw[i].s, wl)) { LS__FAIL(60); st = LS_REPLACE_UNVERIFIED; goto done; }
         typed = true;
         int want = sa + ls__clusters(with + sw[i].s, wl);
-        if (!ls__wait_sel(&c, want, want, LS__SETTLE_MS)) { st = LS_REPLACE_UNVERIFIED; goto done; }
+        if (!ls__wait_sel(&c, want, want, LS__SETTLE_MS)) { W.fail_extra = want; LS__FAIL(61); st = LS_REPLACE_UNVERIFIED; goto done; }
     }
     /* 6. verify: the new text in place, the surroundings unchanged */
     st = LS_REPLACE_UNVERIFIED;
@@ -699,7 +746,7 @@ static ls_replace_status ls__op_replace(void) {
                      !memcmp(chk, after, (size_t)an * sizeof(wchar_t));
             }
             if (ok) { st = LS_REPLACE_OK; break; }
-            if (GetTickCount64() - t0 > LS__SETTLE_MS) break;
+            if (GetTickCount64() - t0 > LS__SETTLE_MS) { W.fail_extra = n1 * 10000 + n2 * 100 + (n3 < 0 ? 99 : n3); LS__FAIL(62); break; }
             Sleep(15);
         }
     }
@@ -740,6 +787,7 @@ static DWORD WINAPI ls__worker(void *arg) {
         ls__op op = W.op;
         if (op == LS__OP_QUIT) break;
         W.ok = false;
+        W.fail_at = W.fail_extra = 0;
         if (W.init_ok) {
             switch (op) {
             case LS__OP_PROBE: W.ok = ls__op_probe(); break;
@@ -752,6 +800,7 @@ static DWORD WINAPI ls__worker(void *arg) {
             default: break;
             }
         }
+        if (!W.ok || (op == LS__OP_REPLACE && W.rs != LS_REPLACE_OK)) { W.stats.last_fail = W.fail_at; W.stats.last_extra = W.fail_extra; }
         SetEvent(W.done);
         InterlockedExchange(&W.busy, 0);
     }
@@ -872,9 +921,12 @@ ls_replace_status ls_uia_replace(const ls_editor *e, const ls_selection *expect,
     return st;
 }
 
+/* Fire and forget: the UI thread does not wait for it. */
 void ls_uia_warm(void) {
-    if (!ls__acquire(50)) return;
-    ls__run(LS__OP_WARM, 400);
+    if (!ls__start() || InterlockedCompareExchange(&W.busy, 1, 0) != 0) return;
+    ResetEvent(W.done);
+    W.op = LS__OP_WARM;
+    SetEvent(W.go);
 }
 
 void ls_uia_shutdown(void) {
