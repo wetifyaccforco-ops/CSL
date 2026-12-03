@@ -239,6 +239,19 @@ static bool ls__open(const ls_editor *e, ls__ctx *x) {
     return true;
 }
 
+/* A fresh document range from the same text pattern. Framework editors
+ * (ProseMirror, Lexical, Slate) re-render their content after typing; a
+ * document range taken before the edit can keep its old end, so positions
+ * past it read as outside the editor. The element itself is not re-read here:
+ * its identity was verified by ls__open and a changed element is never used. */
+static bool ls__refresh_doc(ls__ctx *x) {
+    IUIAutomationTextRange *d = NULL;
+    if (!x->tp || FAILED(IUIAutomationTextPattern_get_DocumentRange(x->tp, &d)) || !d) { LS__FAIL(17); return false; }
+    ls__rel(x->doc);
+    x->doc = d;
+    return true;
+}
+
 static IUIAutomationTextRange *ls__clone(IUIAutomationTextRange *r) {
     IUIAutomationTextRange *c = NULL;
     if (!r || FAILED(IUIAutomationTextRange_Clone(r, &c))) return NULL;
@@ -431,6 +444,7 @@ static bool ls__wait_sel(ls__ctx *x, int s, int e, DWORD ms) {
     ULONGLONG t0 = GetTickCount64();
     for (;;) {
         int a = -1, b = -1;
+        (void)ls__refresh_doc(x);
         if (ls__sel_pos(x, &a, &b) && a == s && b == e) return true;
         g__last_a = a; g__last_b = b;
         if (ls__sel_is(x, s, e)) return true;
@@ -788,6 +802,7 @@ static ls_replace_status ls__op_replace(void) {
             ULONGLONG t0 = GetTickCount64();
             int got2 = -1;
             for (;;) {
+                (void)ls__refresh_doc(&c);
                 if (ls__read_into(&c, sa, want, now, LS_SEL_MAX + 1, &got2) && got2 == wl &&
                     !memcmp(now, with + sw[i].s, (size_t)wl * sizeof(wchar_t))) break;
                 if (GetTickCount64() - t0 > LS__SETTLE_MS) {
@@ -807,6 +822,7 @@ static ls_replace_status ls__op_replace(void) {
         ULONGLONG t0 = GetTickCount64();
         for (;;) {
             int n1 = -1, n2 = -1, n3 = -1;
+            (void)ls__refresh_doc(&c);
             bool ok = ls__read_into(&c, x->start, new_end, now, LS_SEL_MAX + 1, &n1) && n1 == wn && !memcmp(now, with, (size_t)wn * sizeof(wchar_t)) &&
                       ls__read_into(&c, pre, x->start, chk, (int)(sizeof chk / sizeof chk[0]), &n2) && n2 == bn &&
                       !memcmp(chk, before, (size_t)bn * sizeof(wchar_t));

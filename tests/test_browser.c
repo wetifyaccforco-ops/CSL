@@ -681,6 +681,7 @@ static void smart_case(browser *b, const char *kind, const char *shot_pending, c
         bool layout = wait_layout(browser_thread(w), g_fa, 1500);
         CHECK(layout);
         mark(r, CAP_LAYOUT, layout);
+        if (!layout) { fx_read(w, &st); show("after apply", &st); diagnose(); }   /* codes only, never text */
         pump(200);
         type_text(L"X");
         wchar_t cont[256];
