@@ -503,9 +503,9 @@ static IUnknown *ls__acc_of(IUIAutomationElement *el) {
     return ls_ia2_focus_in_window(w, &r);
 }
 
-static bool ls__ia2_of(IUIAutomationElement *el, ls_ia2 *x) {
+static bool ls__ia2_of(IUIAutomationElement *el, ls_ia2 *x, bool paragraphs) {
     IUnknown *acc = ls__acc_of(el);
-    bool ok = ls_ia2_open(acc, x);
+    bool ok = paragraphs ? ls_ia2_open_paragraphs(acc, x) : ls_ia2_open(acc, x);
     ls__rel(acc);
     return ok;
 }
@@ -614,11 +614,13 @@ static bool ls__op_probe(void) {
      * the selection lies in the one object holding the caret (its offsets are
      * logical UTF-16 offsets); UI Automation's otherwise */
     e->text_api = LS_TEXT_UIA;
+    e->ia2_paragraphs = false;
     e->ia2_depth = 0;
     W.stats.ia2_probe = 0;
     if (ro_known && !ro) {
         ls_ia2 ia;
-        if (ls__ia2_of(el, &ia)) {
+        int why = 0;
+        if (ls__ia2_of(el, &ia, false)) {
             if (ls_ia2_selection_in_leaf(&ia)) {
                 e->text_api = LS_TEXT_IA2;
                 e->ia2_depth = ia.depth;
@@ -626,7 +628,19 @@ static bool ls__op_probe(void) {
             } else ia.fail = 9;
             ls_ia2_close(&ia);
         }
-        W.stats.ia2_probe = (e->text_api == LS_TEXT_IA2 ? 100 : 0) + ia.fail;
+        why = ia.fail;
+        /* a selection across paragraphs (the caret's object does not hold it
+         * all): the editor's paragraph view, when the editor is only paragraphs */
+        if (e->text_api != LS_TEXT_IA2 && (why == 5 || why == 6 || why == 9)) {
+            if (ls__ia2_of(el, &ia, true)) {
+                e->text_api = LS_TEXT_IA2;
+                e->ia2_paragraphs = true;
+                e->ia2_depth = 0;
+                ls_ia2_close(&ia);
+                why = 50;
+            } else why = 30 + ia.fail % 20;
+        }
+        W.stats.ia2_probe = (e->text_api == LS_TEXT_IA2 ? 100 : 0) + why;
     }
     ls__rel(el);
     e->kind = LS_EDITOR_UIA;
@@ -971,7 +985,7 @@ done:
 static bool ls__ia2_open(ls__ctx *c, ls_ia2 *x) {
     memset(x, 0, sizeof *x);
     if (!ls__open(&W.ed, c)) return false;
-    if (!ls__ia2_of(c->el, x)) { W.fail_extra = x->fail; LS__FAIL(80); ls__close(c); return false; }
+    if (!ls__ia2_of(c->el, x, W.ed.ia2_paragraphs)) { W.fail_extra = x->fail; LS__FAIL(80); ls__close(c); return false; }
     if (!ls_ia2_same_path(x, W.ed.ia2_path, W.ed.ia2_depth)) { LS__FAIL(81); ls_ia2_close(x); ls__close(c); return false; }
     return true;
 }

@@ -236,6 +236,7 @@ typedef struct ls_editor {
     /* text model: IAccessible2 positions are offsets in the object at `ia2_path`
      * (hyperlink indices from the editor down to the object holding the caret) */
     ls_text_api text_api;
+    bool ia2_paragraphs;             /* IAccessible2 paragraph view: a selection across the editor's paragraphs */
     int ia2_depth;
     int ia2_path[LS_IA2_PATH_MAX];
 } ls_editor;

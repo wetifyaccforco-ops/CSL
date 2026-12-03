@@ -32,6 +32,12 @@ typedef struct ls_ia2 {
     int depth;
     int path[LS_IA2_PATH_MAX];
     int fail;                 /* where acquisition stopped (diagnostics, a code) */
+    /* paragraph view (ls_ia2_open_paragraphs): the leaf is the editor itself,
+     * whose text is one embedded object per paragraph; positions run through
+     * the paragraphs' own texts with one unit (a line break) between two
+     * paragraphs, so every position belongs to exactly one paragraph */
+    bool paragraphs;
+    int kids;
 } ls_ia2;
 
 /* The editor's accessible object, for the UI Automation adapter, which finds
@@ -44,6 +50,12 @@ IUnknown *ls_ia2_focus_in_window(HWND w, const RECT *must_match);
  * IAccessible2 text, is protected or read-only, or the caret cannot be placed
  * in one object. */
 bool ls_ia2_open(IUnknown *acc, ls_ia2 *x);
+/* The paragraph view of editor `acc`, for a selection across paragraphs: the
+ * editor's text must be only paragraphs (embedded objects whose own text holds
+ * no embedded object), at most LS_IA2_KIDS_MAX of them. Reading spans
+ * paragraphs; selecting and the caret stay inside one paragraph. */
+#define LS_IA2_KIDS_MAX 64
+bool ls_ia2_open_paragraphs(IUnknown *acc, ls_ia2 *x);
 void ls_ia2_close(ls_ia2 *x);
 /* Same object as `path` (the leaf's place in the editor). */
 bool ls_ia2_same_path(const ls_ia2 *x, const int *path, int depth);

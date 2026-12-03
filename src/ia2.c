@@ -204,6 +204,142 @@ static IUnknown *ls__child_at(IUnknown *t, int off, int *index) {
     return child;
 }
 
+/* ---- the paragraph view ---- */
+
+/* Paragraph k of the editor (its k-th character is that paragraph's embedded object). */
+static IUnknown *ls__kid(ls_ia2 *x, int k) {
+    int idx = -1;
+    return ls__child_at(x->leaf, k, &idx);
+}
+
+/* Lengths of all paragraphs into len[] (x->kids entries); false when one cannot be read. */
+static bool ls__kid_lens(ls_ia2 *x, int *len) {
+    for (int k = 0; k < x->kids; k++) {
+        IUnknown *c = ls__kid(x, k);
+        len[k] = c ? ls__count(c) : -1;
+        ls__rel(c);
+        if (len[k] < 0) return false;
+    }
+    return true;
+}
+
+/* Position -> paragraph and offset in it. A position equal to the end of a
+ * paragraph is that paragraph's end; the unit after it is the line break. */
+static bool ls__locate(const int *len, int kids, int pos, int *k, int *off) {
+    int start = 0;
+    for (int i = 0; i < kids; i++) {
+        if (pos >= start && pos <= start + len[i]) { *k = i; *off = pos - start; return true; }
+        start += len[i] + 1;
+    }
+    return false;
+}
+
+static int ls__para_count(ls_ia2 *x) {
+    int len[LS_IA2_KIDS_MAX];
+    if (!ls__kid_lens(x, len)) return -1;
+    int n = 0;
+    for (int k = 0; k < x->kids; k++) n += len[k] + (k ? 1 : 0);
+    return n;
+}
+
+/* Text [a, b) of the paragraph view, line breaks as '\n'; embedded objects kept (raw). */
+static int ls__para_get(ls_ia2 *x, int a, int b, wchar_t *out, int cap) {
+    if (a < 0 || b < a || b - a >= cap) return -1;
+    int len[LS_IA2_KIDS_MAX];
+    if (!ls__kid_lens(x, len)) return -1;
+    int o = 0, start = 0;
+    for (int k = 0; k < x->kids && start < b; k++) {
+        int lo = a > start ? a - start : 0, hi = b - start < len[k] ? b - start : len[k];
+        if (hi > lo) {
+            IUnknown *c = ls__kid(x, k);
+            int n = c ? ls__get(c, lo, hi, out + o, cap - o) : -1;
+            ls__rel(c);
+            if (n != hi - lo) return -1;
+            o += n;
+        }
+        int brk = start + len[k];                    /* the line break after paragraph k */
+        if (k + 1 < x->kids && brk >= a && brk < b) out[o++] = L'\n';
+        start += len[k] + 1;
+    }
+    if (o != b - a) return -1;
+    out[o] = 0;
+    return o;
+}
+
+/* The selection of the paragraph view: the first and the last paragraph that
+ * hold part of it, each asked for its own part; else the caret's paragraph. */
+static bool ls__para_selection(ls_ia2 *x, int *s, int *e) {
+    int len[LS_IA2_KIDS_MAX];
+    if (!ls__kid_lens(x, len)) return false;
+    int start = 0, first = -1, last = -1, caret = -1;
+    for (int k = 0; k < x->kids; k++) {
+        IUnknown *c = ls__kid(x, k);
+        if (!c) return false;
+        long m = 0, a = -1, b = -1;
+        if (SUCCEEDED(T(c)->v->get_nSelections(T(c), &m)) && m > 0 && SUCCEEDED(T(c)->v->get_selection(T(c), 0, &a, &b)) && a >= 0 && b >= 0) {
+            if (a > b) { long t = a; a = b; b = t; }
+            if (first < 0) first = start + (int)a;
+            last = start + (int)b;
+        } else if (caret < 0) {
+            int cc = ls__caret(c);
+            if (cc >= 0) caret = start + cc;
+        }
+        ls__rel(c);
+        start += len[k] + 1;
+    }
+    if (first >= 0) { *s = first; *e = last; return true; }
+    if (caret >= 0) { *s = *e = caret; return true; }
+    return false;
+}
+
+static bool ls__para_select(ls_ia2 *x, int a, int b) {
+    int len[LS_IA2_KIDS_MAX], k1, o1, k2, o2;
+    if (!ls__kid_lens(x, len) || !ls__locate(len, x->kids, a, &k1, &o1) || !ls__locate(len, x->kids, b, &k2, &o2) || k1 != k2) return false;
+    IUnknown *c = ls__kid(x, k1);
+    if (!c) return false;
+    HRESULT hr;
+    if (o1 == o2) hr = T(c)->v->setCaretOffset(T(c), o1);
+    else {
+        long m = 0;
+        hr = SUCCEEDED(T(c)->v->get_nSelections(T(c), &m)) && m > 0 ? T(c)->v->setSelection(T(c), 0, o1, o2) : T(c)->v->addSelection(T(c), o1, o2);
+    }
+    ls__rel(c);
+    return SUCCEEDED(hr);
+}
+
+bool ls_ia2_open_paragraphs(IUnknown *acc, ls_ia2 *x) {
+    memset(x, 0, sizeof *x);
+    IUnknown *root = acc ? ls__text_of_acc(acc) : NULL;
+    if (!root) { x->fail = acc ? 2 : 1; return false; }
+    if (!ls__acc_writable(acc)) { ls__rel(root); x->fail = 3; return false; }
+    x->root = root;
+    IUnknown_AddRef(root);
+    x->leaf = root;
+    int n = ls__count(root);
+    if (n < 2 || n > LS_IA2_KIDS_MAX) { x->fail = 20; ls_ia2_close(x); return false; }
+    static wchar_t buf[LS_IA2_KIDS_MAX + 2];
+    if (ls__get(root, 0, n, buf, LS_IA2_KIDS_MAX + 2) != n) { x->fail = 21; ls_ia2_close(x); return false; }
+    for (int i = 0; i < n; i++) if (buf[i] != LS_IA2_EMBED) { x->fail = 22; ls_ia2_close(x); return false; }
+    x->kids = n;
+    /* each paragraph: text without embedded objects */
+    for (int k = 0; k < n; k++) {
+        IUnknown *c = ls__kid(x, k);
+        int m = c ? ls__count(c) : -1;
+        bool ok = m >= 0 && m <= LS_EDIT_MAX;
+        if (ok && m > 0) {
+            static wchar_t t[LS_EDIT_MAX + 2];
+            ok = ls__get(c, 0, m, t, LS_EDIT_MAX + 2) == m;
+            for (int i = 0; ok && i < m; i++) if (t[i] == LS_IA2_EMBED) ok = false;
+            SecureZeroMemory(t, (size_t)m * sizeof(wchar_t));
+        }
+        ls__rel(c);
+        if (!ok) { x->fail = 23; ls_ia2_close(x); return false; }
+    }
+    if (FAILED(IUnknown_QueryInterface(root, &LS_IID_IAccessible, (void **)&x->leaf_acc)) || !x->leaf_acc) { x->fail = 8; ls_ia2_close(x); return false; }
+    x->paragraphs = true;
+    return true;
+}
+
 /* ---- public ---- */
 
 void ls_ia2_close(ls_ia2 *x) {
@@ -258,18 +394,19 @@ bool ls_ia2_same_path(const ls_ia2 *x, const int *path, int depth) {
     return x->depth == depth && (depth == 0 || !memcmp(x->path, path, (size_t)depth * sizeof(int)));
 }
 
-int ls_ia2_count(ls_ia2 *x) { return ls__count(x->leaf); }
+int ls_ia2_count(ls_ia2 *x) { return x->paragraphs ? ls__para_count(x) : ls__count(x->leaf); }
 
 int ls_ia2_text(ls_ia2 *x, int a, int b, wchar_t *out, int cap) {
-    int n = ls__get(x->leaf, a, b, out, cap);
+    int n = x->paragraphs ? ls__para_get(x, a, b, out, cap) : ls__get(x->leaf, a, b, out, cap);
     for (int i = 0; i < n; i++)
         if (out[i] == LS_IA2_EMBED) { SecureZeroMemory(out, (size_t)n * sizeof(wchar_t)); return -1; }
     return n;
 }
 
-int ls_ia2_text_raw(ls_ia2 *x, int a, int b, wchar_t *out, int cap) { return ls__get(x->leaf, a, b, out, cap); }
+int ls_ia2_text_raw(ls_ia2 *x, int a, int b, wchar_t *out, int cap) { return x->paragraphs ? ls__para_get(x, a, b, out, cap) : ls__get(x->leaf, a, b, out, cap); }
 
 bool ls_ia2_selection(ls_ia2 *x, int *s, int *e) {
+    if (x->paragraphs) return ls__para_selection(x, s, e);
     long k = 0, a = -1, b = -1;
     if (SUCCEEDED(T(x->leaf)->v->get_nSelections(T(x->leaf), &k)) && k > 0) {
         if (FAILED(T(x->leaf)->v->get_selection(T(x->leaf), 0, &a, &b)) || a < 0 || b < 0) return false;
@@ -284,6 +421,7 @@ bool ls_ia2_selection(ls_ia2 *x, int *s, int *e) {
 }
 
 bool ls_ia2_selection_in_leaf(ls_ia2 *x) {
+    if (x->paragraphs) return true;                 /* the view is the whole editor */
     /* at each ancestor, a selection may only cover the embedded character of
      * the next object on the path */
     IUnknown *cur = x->root;
@@ -309,6 +447,7 @@ bool ls_ia2_selection_in_leaf(ls_ia2 *x) {
 
 bool ls_ia2_select(ls_ia2 *x, int a, int b) {
     if (a < 0 || b < a) return false;
+    if (x->paragraphs) return ls__para_select(x, a, b);
     if (a == b) return SUCCEEDED(T(x->leaf)->v->setCaretOffset(T(x->leaf), a));
     long k = 0;
     if (SUCCEEDED(T(x->leaf)->v->get_nSelections(T(x->leaf), &k)) && k > 0)

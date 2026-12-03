@@ -1309,7 +1309,10 @@ static int firefox_main(void) {
                 "browser.tabs.warnOnClose\", false", "browser.warnOnQuit\", false", "browser.sessionstore.resume_from_crash\", false",
                 "extensions.autoDisableScopes\", 15", "browser.newtabpage.enabled\", false", "browser.startup.page\", 0",
                 "trailhead.firstrun.didSeeAboutWelcome\", true", "browser.uitour.enabled\", false", "app.normandy.enabled\", false",
-                "browser.translations.automaticallyPopup\", false", NULL };
+                "browser.translations.automaticallyPopup\", false",
+                /* the first-run "Welcome to Firefox" Terms of Use modal (Firefox's own test profiles set these) */
+                "browser.preonboarding.enabled\", false", "termsofuse.bypassNotification\", true",
+                "datareporting.policy.dataSubmissionPolicyBypassNotification\", true", NULL };
             for (int i = 0; prefs[i]; i++) fprintf(f, "user_pref(\"%s);\n", prefs[i]);
             fclose(f);
         }
