@@ -204,43 +204,6 @@ static void ls__rel(void *p) {
 }
 
 /* The foreground window and its focused window are still the editor's. */
-/* The focused element. Gecko can leave UI Automation's focus on the page's
- * document while an editable element in it has the keyboard focus (a page that
- * focused its editor itself in a new window): the document is then replaced by
- * the element its accessible focus names, when that element reports the focus
- * itself and is a text control. Used the same way by the probe and by every
- * later look, so the editor's identity stays one element. */
-static bool g__msaa_focus;
-static HRESULT ls__focused(const ls_editor *e, IUIAutomationElement **out) {
-    *out = NULL;
-    g__msaa_focus = false;
-    HRESULT hr = IUIAutomation_GetFocusedElement(W.uia, out);
-    if (FAILED(hr) || !*out) return FAILED(hr) ? hr : E_FAIL;
-    int t = 0;
-    BSTR b = NULL;
-    wchar_t fw[16];
-    fw[0] = 0;
-    if (FAILED(IUIAutomationElement_get_CurrentControlType(*out, &t)) || t != LS__TYPE_DOCUMENT) return S_OK;
-    if (SUCCEEDED(IUIAutomationElement_get_CurrentFrameworkId(*out, &b))) ls__lower_bstr(b, fw, 16);
-    if (wcscmp(fw, L"gecko") != 0 || !e || !e->focus) return S_OK;
-    IUnknown *acc = ls_ia2_focus_in_window(e->focus, NULL);
-    if (!acc) return S_OK;
-    IUIAutomationElement *el2 = NULL;
-    if (SUCCEEDED(IUIAutomation_ElementFromIAccessible(W.uia, (IAccessible *)acc, CHILDID_SELF, &el2)) && el2) {
-        int t2 = 0;
-        if (SUCCEEDED(IUIAutomationElement_get_CurrentControlType(el2, &t2)) &&
-            (t2 == LS__TYPE_EDIT || t2 == LS__TYPE_COMBO || t2 == LS__TYPE_DOCUMENT)) {
-            ls__rel(*out);
-            *out = el2;
-            el2 = NULL;
-            g__msaa_focus = true;
-        }
-        ls__rel(el2);
-    }
-    ls__rel(acc);
-    return S_OK;
-}
-
 static bool ls__same_window(const ls_editor *e) {
     HWND top = GetForegroundWindow();
     if (top != e->top) return false;
@@ -274,7 +237,7 @@ static bool ls__open(const ls_editor *e, ls__ctx *x) {
         LS__FAIL(4);
         return false;
     }
-    if (FAILED(ls__focused(e, &x->el)) || !x->el) { LS__FAIL(2); return false; }
+    if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &x->el)) || !x->el) { LS__FAIL(2); return false; }
     int rid[LS_UIA_RID_MAX];
     int n = ls__rid(x->el, rid, LS_UIA_RID_MAX);
     if (n != e->rid_len || memcmp(rid, e->rid, (size_t)n * sizeof(int)) != 0) { LS__FAIL(3); ls__close(x); return false; }
@@ -555,7 +518,7 @@ static bool ls__op_probe(void) {
     e->type_name = "Unsupported control";
     W.probe_exit = 0;
     IUIAutomationElement *el = NULL;
-    if (FAILED(ls__focused(e, &el)) || !el) {
+    if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &el)) || !el) {
         e->restricted = true;
         e->type_name = "Inaccessible (restricted or elevated)";
         W.probe_exit = 1;
@@ -568,7 +531,6 @@ static bool ls__op_probe(void) {
               SUCCEEDED(IUIAutomationElement_get_CurrentIsEnabled(el, &enabled)) &&
               SUCCEEDED(IUIAutomationElement_get_CurrentHasKeyboardFocus(el, &focus)) &&
               SUCCEEDED(IUIAutomationElement_get_CurrentIsPassword(el, &pw));
-    if (g__msaa_focus) focus = TRUE;                   /* its accessible object itself reported the keyboard focus */
     e->uia_type = ctype;
     if (!ok) { e->restricted = true; e->type_name = "Inaccessible (restricted or elevated)"; W.probe_exit = 2; ls__rel(el); return true; }
     if ((DWORD)pid != e->pid) {
@@ -691,7 +653,13 @@ static bool ls__op_probe(void) {
         e->readonly = ro || !enabled || !focus;
     }
     e->editable = !e->readonly && !e->password;
-    if (!e->editable) { e->tier = LS_TIER_D; W.probe_exit = ro_known ? 9 : 8; return true; }
+    if (!e->editable) {
+        e->tier = LS_TIER_D;
+        W.probe_exit = ro_known ? 9 : 8;
+        /* Chromium's page document while the focus moves to an editor in it (its tree catching up) */
+        W.warming = chromium && ctype == LS__TYPE_DOCUMENT && !ro_known;
+        return true;
+    }
     wchar_t exe[64];
     ls_process_exe(e->pid, exe, 64);
     wchar_t roles[200];
@@ -1365,15 +1333,17 @@ void ls_uia_get_stats(ls_uia_stats *out) { *out = W.stats; }
 
 /* The probe only reads. A browser whose accessibility tree is first being
  * built (the first look after it starts) answers late, or reports its root
- * pane as focused; the probe is then repeated once, within a bounded time,
- * instead of calling the field unsupported. */
+ * pane or its page document as focused; the probe is then repeated, at most
+ * four looks within a bounded time, instead of calling the field unsupported. */
 #define LS__PROBE_WARM_MS 3000
+static bool g__patient;
+void ls_uia_set_patient(bool on) { g__patient = on; }
 bool ls_uia_probe(ls_editor *e) {
     const ls_editor in = *e;
     ULONGLONG t0 = GetTickCount64();
     for (int attempt = 0;; attempt++) {
         *e = in;
-        bool last = attempt >= 1;
+        bool last = attempt >= (g__patient ? 3 : 0);   /* the user's shortcut: at most four looks; observation: one */
         if (!ls__acquire(LS__TIMEOUT_MS)) { e->kind = LS_EDITOR_NONE; e->tier = LS_TIER_D; e->type_name = "Not responding"; return false; }
         W.ed = in;
         if (!ls__run(LS__OP_PROBE, LS__TIMEOUT_MS)) {

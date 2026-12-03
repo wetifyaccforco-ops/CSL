@@ -108,7 +108,10 @@ static bool ls__layouts_for(ls_fix *f, const ls_layout_list *list, ls_lang targe
 }
 
 static bool ls__eligible(ls_fix *f, const ls_prefs *prefs, bool smart) {
-    if (!ls_editor_probe(&f->ed)) { f->reason = "No text field"; return false; }
+    ls_uia_set_patient(!smart);
+    bool found = ls_editor_probe(&f->ed);
+    ls_uia_set_patient(false);
+    if (!found) { f->reason = "No text field"; return false; }
     if (f->ed.password) { f->reason = "Protected field"; return false; }
     if (f->ed.restricted) { f->reason = "Restricted application"; return false; }
     if (f->ed.kind == LS_EDITOR_NONE) { f->reason = "Not supported in this app"; return false; }

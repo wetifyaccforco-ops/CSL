@@ -300,6 +300,10 @@ bool ls_uia_get_selection(const ls_editor *e, ls_selection *sel);
 bool ls_uia_read(const ls_editor *e, int start, int end, wchar_t *out, int cap, int *len);
 bool ls_uia_select(const ls_editor *e, int start, int end);
 bool ls_uia_caret_context(const ls_editor *e, ls_caret_context *c);
+/* While on, a probe may look again (bounded) at a browser still building its
+ * accessibility tree; set around the user's own shortcut only, never around
+ * background observation, which must not wait. */
+void ls_uia_set_patient(bool on);
 ls_replace_status ls_uia_replace(const ls_editor *e, const ls_selection *expect, const wchar_t *with, int with_len);
 /* Asks the focused element once without waiting for anything (Chromium turns
  * on its accessibility tree when a client asks). */

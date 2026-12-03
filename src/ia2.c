@@ -119,19 +119,7 @@ IUnknown *ls_ia2_focus_in_window(HWND w, const RECT *must_match) {
         ls__rel(acc);                          /* nothing focused, or a simple child: no text object */
         return NULL;
     }
-    if (must_match) {
-        if (!ls__same_rect(acc, must_match)) { ls__rel(acc); return NULL; }
-    } else {
-        /* no rectangle to match: the object must itself report the keyboard focus */
-        VARIANT self, st;
-        VariantInit(&self);
-        VariantInit(&st);
-        self.vt = VT_I4;
-        self.lVal = CHILDID_SELF;
-        bool focused = SUCCEEDED(IAccessible_get_accState(acc, self, &st)) && st.vt == VT_I4 && (st.lVal & STATE_SYSTEM_FOCUSED);
-        VariantClear(&st);
-        if (!focused) { ls__rel(acc); return NULL; }
-    }
+    if (!ls__same_rect(acc, must_match)) { ls__rel(acc); return NULL; }
     return (IUnknown *)acc;
 }
 

@@ -614,6 +614,18 @@ static bool ready(browser *b, HWND w, const char *kind, int s, int e) {
     pump(300);
     ls_kb_request(w, g_en);
     wait_layout(browser_thread(w), g_en, 1500);
+    if (b->gecko) {
+        /* Firefox does not announce a focus a page gives its editor by script
+         * in a new window to UI Automation (the page document stays the focused
+         * element there): the harness clicks into the editor first, as a user
+         * does, then the page's F7 hook restores the initial selection. */
+        RECT wr;
+        GetWindowRect(w, &wr);
+        fx_settled(w, -1, -1, 3000);
+        click_at(wr.left + 200, wr.top + 150);
+        pump(250);
+        press(VK_F7);
+    }
     bool ok = fx_settled(w, s, e, 3000);
     if (!ok && b->gecko && GetForegroundWindow() == w) {
         /* a click on the empty page below the editor puts the focus into the
