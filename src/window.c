@@ -239,7 +239,7 @@ bool ls_fullscreen_foreground(DWORD own_pid) {
     bool covers = wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right &&
                   wr.bottom >= mi.rcMonitor.bottom;
     if (covers && (p.maximized || p.caption)) {
-        QUERY_USER_NOTIFICATION_STATE q;
+        QUERY_USER_NOTIFICATION_STATE q = QUNS_ACCEPTS_NOTIFICATIONS;
         if (SUCCEEDED(SHQueryUserNotificationState(&q))) p.shell_state = (int)q;
     }
     return ls_fullscreen_detect(&p);

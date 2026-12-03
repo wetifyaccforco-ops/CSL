@@ -597,6 +597,7 @@ static void ls__fix_after_replace(ls_replace_status st) {
 }
 
 static void ls__fix_start(ls_lang target) {
+    if (!g.poll_on) ls__refresh_layouts();      /* Hidden: the layout list is not polled */
     ls_kb_target t = ls_kb_query();
     if (!t.valid || t.process == g.pid) { ls__show_result("No text field", false); return; }
     ls__clear_notice();
