@@ -1,0 +1,95 @@
+name: build
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push to the same branch or pull request cancels the run in progress.
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    # Pushes to a branch with an open pull request are built once, by the push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+
+      - name: Configure (resolves the pinned CUI commit)
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DLS_ANALYZE=ON
+
+      - name: Build Release (MSVC /W4 /WX, /analyze)
+        run: cmake --build build --config Release --parallel
+
+      - name: Run tests
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure -V 2>&1 | Tee-Object -FilePath build/test-results.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify the executable
+        shell: pwsh
+        run: |
+          $exe = "build/Release/LangSwitch.exe"
+          if (-not (Test-Path $exe)) { throw "LangSwitch.exe was not built" }
+          $size = (Get-Item $exe).Length
+          "Executable size: $size bytes ($([math]::Round($size / 1KB)) KB)" | Tee-Object -FilePath build/verify.txt
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -like "*Hostx64\x64*" | Select-Object -First 1
+          $deps = & $dumpbin.FullName /nologo /dependents $exe | Where-Object { $_ -match '^\s+\S+\.dll$' } | ForEach-Object { $_.Trim().ToLower() }
+          "DLL imports: $($deps -join ', ')" | Tee-Object -FilePath build/verify.txt -Append
+          $allowed = 'kernel32.dll','user32.dll','gdi32.dll','shell32.dll','shcore.dll','advapi32.dll','comctl32.dll','ole32.dll','dwmapi.dll','wtsapi32.dll'
+          # api-ms-win-* names are Windows API sets (system components), not redistributables
+          $extra = $deps | Where-Object { ($allowed -notcontains $_) -and ($_ -notlike 'api-ms-win-*') }
+          if ($extra) { throw "Unexpected runtime dependencies: $extra" }
+          $hdr = & $dumpbin.FullName /nologo /headers $exe
+          if (-not ($hdr -match 'subsystem \(Windows GUI\)')) { throw "not a GUI executable" }
+          if ($size -gt 5MB) { throw "executable is larger than 5 MB" }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $pkg = "dist/LangSwitch-Windows-x64"
+          New-Item -ItemType Directory -Force $pkg | Out-Null
+          Copy-Item build/Release/LangSwitch.exe, README.md, LICENSE, THIRD_PARTY_NOTICES.md, resources/LICENSE-Vazirmatn.txt, resources/LICENSE-Hugeicons.txt $pkg
+          Push-Location $pkg
+          $h = (Get-FileHash -Algorithm SHA256 LangSwitch.exe).Hash.ToLower()
+          "$h  LangSwitch.exe" | Out-File -Encoding ascii SHA256SUMS.txt
+          Pop-Location
+          Compress-Archive -Path "$pkg/*" -DestinationPath dist/LangSwitch-Windows-x64.zip -Force
+          $z = (Get-FileHash -Algorithm SHA256 dist/LangSwitch-Windows-x64.zip).Hash.ToLower()
+          "$z  LangSwitch-Windows-x64.zip" | Out-File -Encoding ascii dist/LangSwitch-Windows-x64.zip.sha256
+          Get-Content "$pkg/SHA256SUMS.txt", dist/LangSwitch-Windows-x64.zip.sha256
+
+      - name: Upload the portable application
+        uses: actions/upload-artifact@v5
+        with:
+          name: LangSwitch-Windows-x64
+          path: dist/LangSwitch-Windows-x64/
+          if-no-files-found: error
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-evidence
+          path: |
+            build/test-results.txt
+            build/verify.txt
+            build/ui-previews/
+            build/native-evidence/
+            build/accuracy-dev.md
+            build/accuracy-test.md
+            dist/LangSwitch-Windows-x64.zip.sha256
+          if-no-files-found: warn
