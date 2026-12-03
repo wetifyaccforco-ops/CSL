@@ -341,6 +341,8 @@ TEST(switch_foreground_app_and_keep_typing) {
     if (!make_foreground(c.hwnd)) { NOT_RUN("switch_foreground_app_and_keep_typing", "no interactive foreground"); stop_child(&c); return; }
     pump(100);
     ls_kb_target t = ls_kb_query();
+    /* the child focuses its edit control right after it is shown: wait for that, not for a fixed time */
+    for (int i = 0; i < 50 && t.valid && t.top == c.hwnd && t.focus == c.hwnd; i++) { pump(20); t = ls_kb_query(); }
     CHECK(t.valid);
     CHECK(t.top == c.hwnd);
     CHECK(t.process == c.pi.dwProcessId);

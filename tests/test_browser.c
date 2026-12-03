@@ -589,31 +589,60 @@ static timing g_time;
 
 static DWORD browser_thread(HWND w) { return GetWindowThreadProcessId(w, NULL); }
 
-static bool ready(browser *b, HWND w) {
+/* The fixture is ready when its window is in front with the English layout
+ * and the page or program itself reports its editor focused with the
+ * requested selection (a precondition the harness waits for, never a CSL
+ * result). Firefox may open a new window with the focus in its own toolbar:
+ * F6, the browser's own key for moving the focus to the page, is then pressed
+ * once, as a user would click into the page. */
+static bool fx_settled(HWND w, int s, int e, double timeout) {
+    fx_state st;
+    double t0 = now_ms();
+    for (;;) {
+        if (fx_read(w, &st) && st.f == 1 && (s < 0 || (st.s == s && st.e == e) || (st.s == -1 && st.e == -1))) return true;   /* -1,-1: not exposed */
+        if (now_ms() - t0 > timeout) return false;
+        pump(20);
+    }
+}
+static bool ready(browser *b, HWND w, const char *kind, int s, int e) {
     if (!w) return false;
     if (!make_foreground(w)) return false;
     pump(300);
     ls_kb_request(w, g_en);
     wait_layout(browser_thread(w), g_en, 1500);
-    (void)b;
-    return true;
+    bool ok = fx_settled(w, s, e, 3000);
+    if (!ok && b->gecko && GetForegroundWindow() == w) {
+        printf("    %-9s %-10s page not focused in the new window: F6 (focus to the page)\n", bname(b), kind);
+        press(VK_F6);
+        ok = fx_settled(w, s, e, 3000);
+    }
+    if (!ok) {
+        fx_state st;
+        fx_read(w, &st);
+        wchar_t cls[64] = L"", title[96] = L"";
+        HWND fg = GetForegroundWindow();
+        if (fg) { GetClassNameW(fg, cls, 64); GetWindowTextW(fg, title, 96); }
+        printf("    %-9s %-10s fixture not ready: editor focused %d, selection %d,%d (wanted %d,%d); foreground %s [%ls] '%.40ls'\n",
+               bname(b), kind, st.f, st.s, st.e, s, e, fg == w ? "is the fixture" : "is ANOTHER window", cls, title);
+    }
+    return ok;
 }
 
 /* Opens the fixture and brings it to the foreground; one retry with a new
- * window when the first never reached the foreground (a desktop hiccup, not a
- * CSL result). NULL when neither did: the case then fails (it is never
- * reported as not run while its browser is installed). */
+ * window when the first never became ready (a desktop hiccup, not a CSL
+ * result). NULL when neither did: the case then fails (it is never reported
+ * as not run while its browser or toolkit is installed). */
 static HWND open_ready(browser *b, const char *kind, const wchar_t *text, int s, int e, int *tag) {
     for (int attempt = 0; attempt < 2; attempt++) {
         HWND w = open_fixture(b, kind, text, s, e, tag);
-        if (ready(b, w)) return w;
-        printf("    %-9s %-10s fixture window did not reach the foreground (attempt %d)\n", bname(b), kind, attempt + 1);
+        if (ready(b, w, kind, s, e)) return w;
+        printf("    %-9s %-10s fixture window did not become ready (attempt %d)\n", bname(b), kind, attempt + 1);
         close_fixture(w);
         pump(500);
     }
     return NULL;
 }
-#define NOT_READY(planned, cap) do { CHECK(!"fixture window reached the foreground"); \
+#define NOT_READY(planned, cap) do { CHECK(!"fixture window became ready"); \
     blocked((planned) - 1, "fixture window"); r->r[cap] = R_FAIL; return; } while (0)
 
 /* Manual correction of a selection inside larger text, then typing, then Undo. */

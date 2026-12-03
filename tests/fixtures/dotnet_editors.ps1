@@ -11,7 +11,8 @@
   tests/fixtures/editors.html does:
     CSLFX|<tag>|<kind>|rdy=1|f=<editor focused>|sub=<submits>|in=<changes>|
     fmt=-|s=<sel start>,<sel end>|v2=<second editor>|v=<text>
-  Offsets are UTF-16 units of the plain text with each line break counted as
+  Offsets are UTF-16 units of the plain text (-1,-1 when the control does
+  not expose its selection: WPF's PasswordBox) with each line break counted as
   one unit (CR LF is folded); breaks are reported as U+23CE, spaces and NBSP
   as U+2423.
 
@@ -198,7 +199,8 @@ function GetText {
 function GetSel {
     switch ($Kind) {
         "rich" { return @((RtbOffset $script:ed $script:ed.Selection.Start), (RtbOffset $script:ed $script:ed.Selection.End)) }
-        { $_ -in "password", "button" } { return @(0, 0) }
+        "password" { return @(-1, -1) }   # a PasswordBox does not expose its selection: reported as unknown
+        "button" { return @(0, 0) }
         default { $raw = $script:ed.Text; return @((ToPlain $raw $script:ed.SelectionStart), (ToPlain $raw ($script:ed.SelectionStart + $script:ed.SelectionLength))) }
     }
 }
