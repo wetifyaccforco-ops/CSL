@@ -1221,7 +1221,9 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          * probe ended * 100000 + control type, 9 letter counts of the last manual
          * selection, 10 replacements whose caret was reported late, 11 the KLID of
          * the layout the indicator shows for the foreground app, 12 the text model of
-         * the last probe (1 IAccessible2, 0 UI Automation) * 100 + where IAccessible2 stopped */
+         * the last probe (1 IAccessible2, 0 UI Automation) * 100 + where IAccessible2 stopped,
+         * 13/14 the last replacement's failure points (previous * 1000 + last) and detail,
+         * 15 probes repeated while a browser built its accessibility tree */
         ls_uia_stats us;
         ls_uia_get_stats(&us);
         switch (wp) {
@@ -1238,6 +1240,9 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case 10: return us.caret_late;
         case 11: return (g.active >= 0 && g.active < g.layouts.count) ? (LRESULT)ls_kb_klid(g.layouts.items[g.active].hkl) : 0;
         case 12: return us.ia2_probe;
+        case 13: return us.replace_fail;
+        case 14: return us.replace_extra;
+        case 15: return us.probe_retries;
         default: return -1;
         }
     }

@@ -305,7 +305,7 @@ ls_replace_status ls_uia_replace(const ls_editor *e, const ls_selection *expect,
 void ls_uia_warm(void);
 void ls_uia_shutdown(void);
 /* Provider latency, for the measurements (no text). */
-typedef struct ls_uia_stats { long calls, timeouts, failures, caret_late; double last_ms, max_ms, total_ms; int last_fail, last_extra, probe_exit, ia2_probe; } ls_uia_stats;
+typedef struct ls_uia_stats { long calls, timeouts, failures, caret_late; double last_ms, max_ms, total_ms; int last_fail, last_extra, probe_exit, ia2_probe, replace_fail, replace_extra; long probe_retries; } ls_uia_stats;
 void ls_uia_get_stats(ls_uia_stats *out);
 
 /* Sensitive-field hints in an accessible name, id or description (lower

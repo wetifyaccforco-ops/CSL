@@ -57,6 +57,7 @@ static const GUID LS_IID_ValuePattern = { 0xa94cd8b1, 0x0844, 0x4cd6, { 0x9d, 0x
 #define LS__TYPE_COMBO    50003
 #define LS__TYPE_EDIT     50004
 #define LS__TYPE_DOCUMENT 50030
+#define LS__TYPE_PANE     50033
 
 #define LS__CAP           LS_EDIT_MAX     /* positions beyond this are refused */
 #define LS__TIMEOUT_MS    1500
@@ -91,6 +92,7 @@ static struct {
     ls_replace_status rs;
     /* stats and diagnostics (codes only) */
     int fail_at, fail_prev, fail_extra, probe_exit;
+    bool warming;                          /* the probe met a web root still building its tree */
     ls_uia_stats stats;
     LARGE_INTEGER qpf;
 } W;
@@ -568,6 +570,7 @@ static bool ls__op_probe(void) {
     if (ctype != LS__TYPE_EDIT && ctype != LS__TYPE_DOCUMENT && ctype != LS__TYPE_COMBO) {
         e->type_name = web ? "Web page element (not a text field)" : "Unsupported control";
         W.probe_exit = 6;
+        W.warming = chromium && ctype == LS__TYPE_PANE;   /* Chromium's root pane while its page tree is being built */
         ls__rel(el);
         return true;
     }
@@ -967,6 +970,17 @@ static int ls__ia2_read(int a, int b, wchar_t *out, int cap) {
     return n;
 }
 
+/* raw: embedded-object characters (U+FFFC) are kept; only for the text around
+ * a replacement, which is compared unit for unit and never edited */
+static int ls__ia2_read_raw(int a, int b, wchar_t *out, int cap) {
+    ls__ctx c;
+    ls_ia2 x;
+    if (!ls__ia2_open(&c, &x)) return -1;
+    int n = ls_ia2_text_raw(&x, a, b, out, cap);
+    ls__ia2_end(&c, &x);
+    return n;
+}
+
 static bool ls__ia2_op_selection(void) {
     ls__ctx c;
     ls_ia2 x;
@@ -1071,8 +1085,10 @@ static ls_replace_status ls__ia2_op_replace(void) {
         int pre = x->start > LS__AROUND ? x->start - LS__AROUND : 0;
         int post = total >= 0 ? (total - x->end > LS__AROUND ? x->end + LS__AROUND : total) : -1;
         if (ok) {
-            bn = ls_ia2_text(&ia, pre, x->start, before, LS__AROUND + 1);
-            an = ls_ia2_text(&ia, x->end, post, after, LS__AROUND + 1);
+            /* the surroundings may hold embedded objects (a link, an image): kept as
+             * U+FFFC and compared unit for unit; the span itself never holds one */
+            bn = ls_ia2_text_raw(&ia, pre, x->start, before, LS__AROUND + 1);
+            an = ls_ia2_text_raw(&ia, x->end, post, after, LS__AROUND + 1);
             ok = bn == x->start - pre && an == post - x->end;
             if (!ok) LS__FAIL(87);
         }
@@ -1129,7 +1145,7 @@ static ls_replace_status ls__ia2_op_replace(void) {
         int new_end = x->start + wn, pre = x->start - bn;
         ULONGLONG t0 = GetTickCount64();
         for (;;) {
-            int n = ls__ia2_read(pre, new_end + an, chk, (int)(sizeof chk / sizeof chk[0]));
+            int n = ls__ia2_read_raw(pre, new_end + an, chk, (int)(sizeof chk / sizeof chk[0]));
             if (n == bn + wn + an && !memcmp(chk, before, (size_t)bn * sizeof(wchar_t)) && !memcmp(chk + bn, with, (size_t)wn * sizeof(wchar_t)) &&
                 !memcmp(chk + bn + wn, after, (size_t)an * sizeof(wchar_t))) {
                 /* and nothing after the old end was lost or added */
@@ -1179,7 +1195,8 @@ static DWORD WINAPI ls__worker(void *arg) {
         ls__op op = W.op;
         if (op == LS__OP_QUIT) break;
         W.ok = false;
-        W.fail_at = W.fail_extra = 0;
+        W.fail_at = W.fail_prev = W.fail_extra = 0;
+        W.warming = false;
         if (W.init_ok) {
             bool ia2 = W.ed.kind == LS_EDITOR_UIA && W.ed.text_api == LS_TEXT_IA2;   /* the editor's coordinates */
             switch (op) {
@@ -1194,6 +1211,10 @@ static DWORD WINAPI ls__worker(void *arg) {
             }
         }
         if (!W.ok || (op == LS__OP_REPLACE && W.rs != LS_REPLACE_OK)) { W.stats.last_fail = W.fail_at; W.stats.last_extra = W.fail_extra; }
+        if (op == LS__OP_REPLACE) {                   /* kept apart: later reads (the observer) must not hide it */
+            W.stats.replace_fail = W.rs == LS_REPLACE_OK ? 0 : W.fail_prev * 1000 + W.fail_at;
+            W.stats.replace_extra = W.rs == LS_REPLACE_OK ? 0 : W.fail_extra;
+        }
         SetEvent(W.done);
         InterlockedExchange(&W.busy, 0);
     }
@@ -1252,12 +1273,30 @@ static bool ls__run(ls__op op, DWORD timeout) {
 
 void ls_uia_get_stats(ls_uia_stats *out) { *out = W.stats; }
 
+/* The probe only reads. A browser whose accessibility tree is first being
+ * built (the first look after it starts) answers late, or reports its root
+ * pane as focused; the probe is then repeated once, within a bounded time,
+ * instead of calling the field unsupported. */
+#define LS__PROBE_WARM_MS 3000
 bool ls_uia_probe(ls_editor *e) {
-    if (!ls__acquire(LS__TIMEOUT_MS)) { e->kind = LS_EDITOR_NONE; e->tier = LS_TIER_D; e->type_name = "Not responding"; return false; }
-    W.ed = *e;
-    if (!ls__run(LS__OP_PROBE, LS__TIMEOUT_MS)) { e->kind = LS_EDITOR_NONE; e->tier = LS_TIER_D; e->type_name = "Not responding"; return false; }
-    *e = W.out_ed;
-    return true;
+    const ls_editor in = *e;
+    ULONGLONG t0 = GetTickCount64();
+    for (int attempt = 0;; attempt++) {
+        *e = in;
+        bool last = attempt >= 1;
+        if (!ls__acquire(LS__TIMEOUT_MS)) { e->kind = LS_EDITOR_NONE; e->tier = LS_TIER_D; e->type_name = "Not responding"; return false; }
+        W.ed = in;
+        if (!ls__run(LS__OP_PROBE, LS__TIMEOUT_MS)) {
+            e->kind = LS_EDITOR_NONE; e->tier = LS_TIER_D; e->type_name = "Not responding";
+            if (last || GetTickCount64() - t0 > LS__PROBE_WARM_MS) return false;
+            W.stats.probe_retries++;
+            continue;                                   /* ls__acquire waits for the late answer */
+        }
+        *e = W.out_ed;
+        if (!W.warming || last || GetTickCount64() - t0 > LS__PROBE_WARM_MS) return true;
+        W.stats.probe_retries++;
+        Sleep(250);
+    }
 }
 
 bool ls_uia_get_selection(const ls_editor *e, ls_selection *sel) {
