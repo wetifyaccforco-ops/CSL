@@ -233,10 +233,23 @@ while (-not $ready -and $tries -lt 3) {
     Step "8-code-$tries"
     $names = ((Text) -join ' | ')
     if ($names -match 'FLOOD|too many|Too many') { Finish "BLOCKED Telegram's test environment refused the sign-in (rate limit): $(Clip $names)" }
-    Keys ("$dc" * 5)
-    Start-Sleep -Seconds 5
+    # the login code of a test number is its data centre digit five times; typed
+    # one digit at a time into the code boxes (the field submits on the fifth)
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $box = Find '^Code$' 'Edit'
+        if ($box) { Invoke-El $box; try { $box.SetFocus() } catch { } }
+        for ($d = 0; $d -lt 4; $d++) { Keys "$dc"; Start-Sleep -Milliseconds 250 }
+        if ($box) { Log ("code field before the last digit: '{0}'" -f (Val $box)) }
+        Keys "$dc"
+        Start-Sleep -Seconds 5
+        $names = ((Text) -join ' | ')
+        if ($names -notmatch 'invalid code') { break }
+        Log "Telegram reported an invalid code (attempt $attempt): $(Clip $names)"
+        Step "9-invalid-code-$tries-$attempt"
+    }
     Step "9-after-code-$tries"
     $names = ((Text) -join ' | ')
+    if ($names -match 'invalid code') { $why = "Telegram rejected the test login code $("$dc" * 5) for +$full"; $back = Find '^Go back$' $null; if ($back) { Invoke-El $back } else { Keys '{ESC}' }; WaitText 'Your Phone Number' 8 | Out-Null; continue }
     if ($names -match 'password|Password|cloud password') {
         Log 'this test number has a cloud password set by someone else; trying another number'
         $why = 'every test number tried had a cloud password'
@@ -258,7 +271,7 @@ while (-not $ready -and $tries -lt 3) {
         }
     }
     # signed in once the sign-in screens are gone
-    if (WaitText 'Your Phone Number|Enter code|Check your Telegram|Your Info|Cloud password' 15 -Not) { $ready = $true }
+    if (WaitText 'Your Phone Number|Enter code|activation code|invalid code|Check your Telegram|Your Info|Cloud password' 15 -Not) { $ready = $true }
     else { $why = "the sign-in screens did not close (window names: $(Clip ((Text) -join ' | ')))" }
 }
 if (-not $ready) { Step '11-not-signed-in'; Finish "BLOCKED not signed in to the test account after $tries tries: $why" }
