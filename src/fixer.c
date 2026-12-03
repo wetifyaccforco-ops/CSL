@@ -142,6 +142,7 @@ void ls_fix_manual(ls_fix *f, ls_lang target, const ls_layout_list *list, HKL cu
     if (!got) { f->reason = "Cannot read the selection"; return; }
     if (f->sel.len == 0) { f->state = LS_FIX_NOTHING; f->reason = "Select text first"; return; }
 
+    if (f->sel.len < 0 || f->sel.len > LS_SEL_MAX) { f->reason = "Selection too long"; return; }
     {
         /* for the tests: what kind of text was selected (counts only, never the text) */
         int lat = 0, ar = 0;
