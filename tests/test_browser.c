@@ -316,7 +316,8 @@ static int g_tag;
 static HWND open_fixture(browser *b, const char *kind, const wchar_t *text, int s, int e, int *tag_out) {
     int tag = ++g_tag;
     *tag_out = tag;
-    wchar_t v[1024], url[4096], cmd[8192], k[64];
+    static wchar_t v[1024], url[4096], cmd[8192];
+    wchar_t k[64];
     url_escape(text, v, 1024);
     MultiByteToWideChar(CP_UTF8, 0, kind, -1, k, 64);
     wchar_t path[MAX_PATH];
