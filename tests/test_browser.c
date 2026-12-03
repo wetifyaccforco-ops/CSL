@@ -446,6 +446,29 @@ static void diagnose(void) {
     printf("      probe: harness UIA calls %ld, timeouts %ld, failures %ld, max %.1f ms\n", us.calls, us.timeouts, us.failures, us.max_ms);
 }
 
+/* How the provider maps its character positions onto the fixture's test
+ * text: each single-character range [i, i+1) as UTF-16 code units, and the
+ * range [0, n). Diagnostics after a failure only; fixture data, never user text. */
+static void unit_map(int n) {
+    ls_editor e;
+    if (!ls_editor_probe(&e) || e.kind != LS_EDITOR_UIA) { printf("      units: no accessible editor\n"); return; }
+    static wchar_t buf[256];
+    printf("      units:");
+    for (int i = 0; i < n && i < 40; i++) {
+        int len = 0;
+        if (!ls_editor_read_range(&e, i, i + 1, buf, 256, &len)) { printf(" %d:-", i); continue; }
+        printf(" %d:", i);
+        for (int k = 0; k < len && k < 4; k++) printf("%s%04X", k ? "+" : "", (unsigned)buf[k]);
+    }
+    printf("\n");
+    int len = 0;
+    if (ls_editor_read_range(&e, 0, n, buf, 256, &len)) {
+        printf("      range 0..%d: %d units:", n, len);
+        for (int k = 0; k < len && k < 60; k++) printf(" %04X", (unsigned)buf[k]);
+        printf("\n");
+    } else printf("      range 0..%d: not read\n", n);
+}
+
 /* ---------------------------------------------------------------------
  * the matrix
  * --------------------------------------------------------------------- */
@@ -681,7 +704,7 @@ static void smart_case(browser *b, const char *kind, const char *shot_pending, c
         bool layout = wait_layout(browser_thread(w), g_fa, 1500);
         CHECK(layout);
         mark(r, CAP_LAYOUT, layout);
-        if (!layout) { fx_read(w, &st); show("after apply", &st); diagnose(); }   /* codes only, never text */
+        if (!layout) { fx_read(w, &st); show("after apply", &st); diagnose(); if (!strcmp(kind, "input") || !strcmp(kind, "pm")) unit_map(28); }
         pump(200);
         type_text(L"X");
         wchar_t cont[256];
