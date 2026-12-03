@@ -43,7 +43,8 @@ typedef struct ls_ia2 {
 /* The editor's accessible object, for the UI Automation adapter, which finds
  * it (uiautomationclient.h defines data and is included by uia.c alone):
  * the focus chain of window `w`'s client object, accepted only when its
- * bounding rectangle is `must_match` (the verified element's). NULL if none. */
+ * bounding rectangle is `must_match` (the verified element's); with no
+ * rectangle, only when the object itself reports the keyboard focus. NULL if none. */
 IUnknown *ls_ia2_focus_in_window(HWND w, const RECT *must_match);
 /* The IAccessible2 text of accessible object `acc` (the verified, focused
  * editor) and the object holding its caret. False when it has no

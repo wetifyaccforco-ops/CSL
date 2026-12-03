@@ -204,6 +204,43 @@ static void ls__rel(void *p) {
 }
 
 /* The foreground window and its focused window are still the editor's. */
+/* The focused element. Gecko can leave UI Automation's focus on the page's
+ * document while an editable element in it has the keyboard focus (a page that
+ * focused its editor itself in a new window): the document is then replaced by
+ * the element its accessible focus names, when that element reports the focus
+ * itself and is a text control. Used the same way by the probe and by every
+ * later look, so the editor's identity stays one element. */
+static bool g__msaa_focus;
+static HRESULT ls__focused(const ls_editor *e, IUIAutomationElement **out) {
+    *out = NULL;
+    g__msaa_focus = false;
+    HRESULT hr = IUIAutomation_GetFocusedElement(W.uia, out);
+    if (FAILED(hr) || !*out) return FAILED(hr) ? hr : E_FAIL;
+    int t = 0;
+    BSTR b = NULL;
+    wchar_t fw[16];
+    fw[0] = 0;
+    if (FAILED(IUIAutomationElement_get_CurrentControlType(*out, &t)) || t != LS__TYPE_DOCUMENT) return S_OK;
+    if (SUCCEEDED(IUIAutomationElement_get_CurrentFrameworkId(*out, &b))) ls__lower_bstr(b, fw, 16);
+    if (wcscmp(fw, L"gecko") != 0 || !e || !e->focus) return S_OK;
+    IUnknown *acc = ls_ia2_focus_in_window(e->focus, NULL);
+    if (!acc) return S_OK;
+    IUIAutomationElement *el2 = NULL;
+    if (SUCCEEDED(IUIAutomation_ElementFromIAccessible(W.uia, (IAccessible *)acc, CHILDID_SELF, &el2)) && el2) {
+        int t2 = 0;
+        if (SUCCEEDED(IUIAutomationElement_get_CurrentControlType(el2, &t2)) &&
+            (t2 == LS__TYPE_EDIT || t2 == LS__TYPE_COMBO || t2 == LS__TYPE_DOCUMENT)) {
+            ls__rel(*out);
+            *out = el2;
+            el2 = NULL;
+            g__msaa_focus = true;
+        }
+        ls__rel(el2);
+    }
+    ls__rel(acc);
+    return S_OK;
+}
+
 static bool ls__same_window(const ls_editor *e) {
     HWND top = GetForegroundWindow();
     if (top != e->top) return false;
@@ -237,7 +274,7 @@ static bool ls__open(const ls_editor *e, ls__ctx *x) {
         LS__FAIL(4);
         return false;
     }
-    if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &x->el)) || !x->el) { LS__FAIL(2); return false; }
+    if (FAILED(ls__focused(e, &x->el)) || !x->el) { LS__FAIL(2); return false; }
     int rid[LS_UIA_RID_MAX];
     int n = ls__rid(x->el, rid, LS_UIA_RID_MAX);
     if (n != e->rid_len || memcmp(rid, e->rid, (size_t)n * sizeof(int)) != 0) { LS__FAIL(3); ls__close(x); return false; }
@@ -518,7 +555,7 @@ static bool ls__op_probe(void) {
     e->type_name = "Unsupported control";
     W.probe_exit = 0;
     IUIAutomationElement *el = NULL;
-    if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &el)) || !el) {
+    if (FAILED(ls__focused(e, &el)) || !el) {
         e->restricted = true;
         e->type_name = "Inaccessible (restricted or elevated)";
         W.probe_exit = 1;
@@ -531,6 +568,7 @@ static bool ls__op_probe(void) {
               SUCCEEDED(IUIAutomationElement_get_CurrentIsEnabled(el, &enabled)) &&
               SUCCEEDED(IUIAutomationElement_get_CurrentHasKeyboardFocus(el, &focus)) &&
               SUCCEEDED(IUIAutomationElement_get_CurrentIsPassword(el, &pw));
+    if (g__msaa_focus) focus = TRUE;                   /* its accessible object itself reported the keyboard focus */
     e->uia_type = ctype;
     if (!ok) { e->restricted = true; e->type_name = "Inaccessible (restricted or elevated)"; W.probe_exit = 2; ls__rel(el); return true; }
     if ((DWORD)pid != e->pid) {

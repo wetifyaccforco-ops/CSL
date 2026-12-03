@@ -773,6 +773,20 @@ static void manual_fa_en_case(browser *b, const char *kind, bool shots) {
     close_fixture(w);
 }
 
+/* Foreground changes while a case runs (diagnostics after a failure). */
+static wchar_t g_fg_log[8][96];
+static int g_fg_n;
+static void CALLBACK fg_event(HWINEVENTHOOK h, DWORD ev, HWND w, LONG obj, LONG child, DWORD th, DWORD t) {
+    (void)h; (void)ev; (void)obj; (void)child; (void)th; (void)t;
+    if (g_fg_n >= 8 || !w) return;
+    wchar_t cls[48] = L"", title[40] = L"";
+    GetClassNameW(w, cls, 48);
+    GetWindowTextW(w, title, 40);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    swprintf(g_fg_log[g_fg_n++], 96, L"[%ls] pid %lu '%.24ls'", cls, (unsigned long)pid, title);
+}
+
 /* A selection across line breaks: each line corrected, the breaks untouched, Enter never pressed. */
 static void multiline_case(browser *b, const char *kind) {
     row *r = row_of(bname(b), kind);
@@ -780,6 +794,8 @@ static void multiline_case(browser *b, const char *kind) {
     HWND w = open_ready(b, kind, L"keep\nsghl lk\nnhvl thvsd\nend", 5, 23, &tag);
     if (!w) NOT_READY(2, CAP_MULTILINE);
     fx_state st;
+    g_fg_n = 0;
+    HWINEVENTHOOK hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, fg_event, 0, 0, WINEVENT_OUTOFCONTEXT);
     send_hotkey(VK_SPACE);
     bool fixed = wait_value(w, L"keep\n\u0633\u0644\u0627\u0645 \u0645\u0646\n\u062F\u0627\u0631\u0645 \u0641\u0627\u0631\u0633\u06CC\nend", 5000, NULL, &st);
     printf("    %-9s %-10s manual multi-line: %s\n", bname(b), kind, fixed ? "corrected" : "NOT corrected");
@@ -792,8 +808,10 @@ static void multiline_case(browser *b, const char *kind) {
         if (GetGUIThreadInfo(browser_thread(w), &gi) && gi.hwndFocus) GetClassNameW(gi.hwndFocus, fc, 64);
         printf("      windows: foreground is the fixture %d, focused child window [%ls] %s\n", GetForegroundWindow() == w, fc,
                gi.hwndFocus == w ? "(the top window)" : "");
+        for (int i = 0; i < g_fg_n; i++) printf("      foreground became: %ls\n", g_fg_log[i]);
         diagnose();
     }
+    if (hook) UnhookWinEvent(hook);
     CHECK(fixed);
     CHECK(st.sub == 0);
     mark(r, CAP_MULTILINE, fixed && st.sub == 0);
