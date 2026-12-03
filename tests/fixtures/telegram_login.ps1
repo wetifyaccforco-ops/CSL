@@ -200,8 +200,9 @@ $why = ''
 while (-not $ready -and $tries -lt 3) {
     $tries++
     if ($tries -gt 1) { ToPhone }
-    # data centres 2, 1, 3 in turn (test DCs are 1-3)
-    $dc = @(2, 1, 3)[$tries - 1]
+    # data centres 1, 3, 2 in turn (test DCs are 1-3; DC 2 code 22222 was refused in runs
+    # 47218358507 and 47219398059 with the number entered as +999 6623306)
+    $dc = @(1, 3, 2)[$tries - 1]
     $num = '{0:D4}' -f (Get-Random -Minimum 1000 -Maximum 9999)
     $full = "99966$dc$num"
     $code = Find '^Country code$' 'Edit'
@@ -218,6 +219,7 @@ while (-not $ready -and $tries -lt 3) {
         Keys '999'
         # (no Backspace here: on an empty phone field it steps back into the country code)
         Invoke-El $phone; try { $phone.SetFocus() } catch { }
+        if ((Val $phone) -match '[0-9]') { Keys '^a{DELETE}' }
         Keys "66$dc$num"
         $got = ((Val $code) + (Val $phone)) -replace '[^0-9]', ''
         Log ("fields: country code '{0}', phone '{1}'" -f (Val $code), (Val $phone))
