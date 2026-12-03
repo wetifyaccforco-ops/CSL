@@ -200,9 +200,20 @@ static bool ls__ensure_bitmap(ls_settings_window *w, int pw, int ph) {
     return true;
 }
 
+/* The native title bar follows the settings window's effective theme. It is
+ * set on each new window before its first visible frame (see
+ * ls_settings_window_open), and again only when the theme changes. Windows 10
+ * before 20H1 knows the attribute as 19. A visible window repaints its frame. */
 static void ls__dark_title(ls_settings_window *w, bool dark) {
     BOOL v = dark ? TRUE : FALSE;
-    DwmSetWindowAttribute(w->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &v, sizeof v);
+    if (FAILED(DwmSetWindowAttribute(w->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &v, sizeof v)))
+        DwmSetWindowAttribute(w->hwnd, 19, &v, sizeof v);
+    if (IsWindowVisible(w->hwnd))
+        SetWindowPos(w->hwnd, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void ls__title_theme(ls_settings_window *w, bool dark) {
+    if (w->hwnd && ls_title_theme_needs_apply(&w->title, dark)) ls__dark_title(w, dark);
 }
 
 static void ls__render(ls_settings_window *w) {
@@ -215,8 +226,7 @@ static void ls__render(ls_settings_window *w) {
     ls_settings_info info;
     memset(&info, 0, sizeof info);
     w->info_fn(&info, w->user);
-    static bool last_dark = false, have_dark = false;
-    if (!have_dark || last_dark != info.dark) { ls__dark_title(w, info.dark); last_dark = info.dark; have_dark = true; }
+    ls__title_theme(w, info.dark);   /* per window: a reopened window gets it again */
     ls_settings_apply_theme(w->ui, &info);
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
@@ -461,6 +471,13 @@ bool ls_settings_window_open(ls_settings_window *w, HINSTANCE inst, ls_settings 
         cui_sw_destroy(w->sw);
         memset(w, 0, sizeof *w);
         return false;
+    }
+    {
+        /* the title bar theme before anything can show the window */
+        ls_settings_info ti;
+        memset(&ti, 0, sizeof ti);
+        w->info_fn(&ti, w->user);
+        ls__title_theme(w, ti.dark);
     }
     UINT real = GetDpiForWindow(w->hwnd);
     if (real && real != dpi) {
