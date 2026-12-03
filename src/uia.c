@@ -58,6 +58,7 @@ static const GUID LS_IID_ValuePattern = { 0xa94cd8b1, 0x0844, 0x4cd6, { 0x9d, 0x
 #define LS__TYPE_EDIT     50004
 #define LS__TYPE_DOCUMENT 50030
 #define LS__TYPE_PANE     50033
+#define LS__ATTR_READONLY 40015           /* UIA_IsReadOnlyAttributeId */
 
 #define LS__CAP           LS_EDIT_MAX     /* positions beyond this are refused */
 #define LS__TIMEOUT_MS    1500
@@ -586,6 +587,22 @@ static bool ls__op_probe(void) {
     bool ro_known = SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(el, LS__PATTERN_VALUE, &LS_IID_ValuePattern, (void **)&vp)) && vp &&
                     SUCCEEDED(IUIAutomationValuePattern_get_CurrentIsReadOnly(vp, &ro));
     ls__rel(vp);
+    if (!ro_known) {
+        /* no ValuePattern (a rich document such as WPF's RichTextBox): the text's
+         * own IsReadOnly attribute over the whole document, when it is one
+         * definite value; a mixed or unsupported answer stays unknown */
+        IUIAutomationTextRange *d = NULL;
+        if (SUCCEEDED(IUIAutomationTextPattern_get_DocumentRange(tp, &d)) && d) {
+            VARIANT v;
+            VariantInit(&v);
+            if (SUCCEEDED(IUIAutomationTextRange_GetAttributeValue(d, LS__ATTR_READONLY, &v)) && v.vt == VT_BOOL) {
+                ro = v.boolVal != VARIANT_FALSE;
+                ro_known = true;
+            }
+            VariantClear(&v);
+            ls__rel(d);
+        }
+    }
     ls__rel(tp);
     /* the text model: IAccessible2 when this element has IAccessible2 text and
      * the selection lies in the one object holding the caret (its offsets are

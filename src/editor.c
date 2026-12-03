@@ -33,13 +33,37 @@ static bool ls__send(HWND w, UINT msg, WPARAM wp, LPARAM lp, DWORD_PTR *out) {
     return true;
 }
 
-static ls_editor_kind ls__class_kind(const wchar_t *cls, bool *rich) {
+static ls_editor_kind ls__base_kind(const wchar_t *cls, bool *rich) {
     *rich = false;
     if (!_wcsicmp(cls, L"Edit")) return LS_EDITOR_WIN32_EDIT;
     if (!_wcsicmp(cls, L"RichEdit20W") || !_wcsicmp(cls, L"RICHEDIT50W") || !_wcsicmp(cls, L"RichEditD2DPT")) {
         *rich = true;
         return LS_EDITOR_WIN32_EDIT;
     }
+    return LS_EDITOR_NONE;
+}
+
+/* The control's own class, or the system control it is built on: Windows
+ * Forms superclasses Edit and RichEdit as "WindowsForms10.<base>.app.<n>.<id>"
+ * (same window procedure, same messages); other toolkits that superclass Edit
+ * are recognized through RealGetWindowClass. */
+static ls_editor_kind ls__class_kind_of(HWND w, const wchar_t *cls, bool *rich) {
+    ls_editor_kind k = ls__base_kind(cls, rich);
+    if (k != LS_EDITOR_NONE) return k;
+    static const wchar_t wf[] = L"WindowsForms10.";
+    size_t n = wcslen(wf);
+    if (!_wcsnicmp(cls, wf, n)) {
+        wchar_t base[32];
+        size_t i = 0;
+        for (const wchar_t *p = cls + n; *p && *p != L'.' && i < 31; p++) base[i++] = *p;
+        base[i] = 0;
+        if (!wcsncmp(cls + n + i, L".app.", 5)) {
+            k = ls__base_kind(base, rich);
+            if (k != LS_EDITOR_NONE) return k;
+        }
+    }
+    wchar_t real[64];
+    if (w && RealGetWindowClassW(w, real, 64) > 0 && _wcsicmp(real, cls) != 0) return ls__base_kind(real, rich);
     return LS_EDITOR_NONE;
 }
 
@@ -57,7 +81,7 @@ bool ls_editor_probe(ls_editor *e) {
     e->focus = gi.hwndFocus;
     GetClassNameW(e->focus, e->cls, (int)(sizeof e->cls / sizeof e->cls[0]));
     bool rich;
-    e->kind = ls__class_kind(e->cls, &rich);
+    e->kind = ls__class_kind_of(e->focus, e->cls, &rich);
     e->rich = rich;
     if (e->kind == LS_EDITOR_NONE) {                       /* not a Win32 edit control: UI Automation */
         ls_uia_probe(e);
@@ -101,7 +125,7 @@ bool ls_editor_same_target(const ls_editor *a) {
 static bool ls__is_rich(HWND w) {
     wchar_t cls[64];
     bool rich = false;
-    return GetClassNameW(w, cls, 64) > 0 && ls__class_kind(cls, &rich) == LS_EDITOR_WIN32_EDIT && rich;
+    return GetClassNameW(w, cls, 64) > 0 && ls__class_kind_of(w, cls, &rich) == LS_EDITOR_WIN32_EDIT && rich;
 }
 
 /* RichEdit: EM_GETLINE does not come back across processes, so the text is

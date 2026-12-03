@@ -4,7 +4,7 @@ Real Qt 6 widgets in their own process, the same toolkit Telegram Desktop is
 built on. Qt's own accessibility bridge (UI Automation) is what CSL sees; the
 fixture never uses an automation interface itself.
 
-    python qt_editors.py <kind> <tag> <text, percent-encoded UTF-8> [<sel start> <sel end>]
+    python qt_editors.py <kind> <tag> _<text, percent-encoded UTF-8> [<sel start> <sel end>]
 
 The window title reports the editor's state exactly as tests/fixtures/editors.html does:
     CSLFX|<tag>|<kind>|rdy=1|f=<editor focused>|sub=<submits>|in=<changes>|
@@ -35,7 +35,8 @@ from PySide6.QtWidgets import (QApplication, QLineEdit, QPlainTextEdit, QPushBut
 
 KIND = sys.argv[1] if len(sys.argv) > 1 else "line"
 TAG = sys.argv[2] if len(sys.argv) > 2 else "0"
-INIT = unquote(sys.argv[3]) if len(sys.argv) > 3 else ""
+RAW = sys.argv[3] if len(sys.argv) > 3 else "_"
+INIT = unquote(RAW[1:] if RAW.startswith("_") else RAW)   # "_" keeps an empty text on the command line
 S0 = int(sys.argv[4]) if len(sys.argv) > 4 else -1
 E0 = int(sys.argv[5]) if len(sys.argv) > 5 else -1
 PRE = 5 if KIND == "nested" else 0          # "Bold " precedes the text

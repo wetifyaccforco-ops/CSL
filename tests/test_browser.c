@@ -284,6 +284,7 @@ typedef struct browser {
     wchar_t profile[MAX_PATH];
     PROCESS_INFORMATION pi;    /* the first (browser) process */
     bool found;
+    bool gecko;                /* Firefox: -profile/-new-window instead of Chromium's flags */
     bool app;                  /* a desktop fixture program (Qt, WinForms, WPF): exe runs args + fixture arguments */
     wchar_t args[2 * MAX_PATH];
     const char *why_missing;   /* when not found */
@@ -378,7 +379,9 @@ static HWND open_fixture(browser *b, const char *kind, const wchar_t *text, int 
     for (wchar_t *p = path; *p; p++) if (*p == L'\\') *p = L'/';
     if (s >= 0) swprintf(url, 4096, L"file:///%s?k=%s&t=%d&v=%s&s=%d&e=%d", path, k, tag, v, s, e);
     else swprintf(url, 4096, L"file:///%s?k=%s&t=%d&v=%s", path, k, tag, v);
-    swprintf(cmd, 8192,
+    if (b->gecko)
+        swprintf(cmd, 8192, L"\"%s\" -profile \"%s\" -new-window \"%s\"", b->exe, b->profile, url);
+    else swprintf(cmd, 8192,
              L"\"%s\" --user-data-dir=\"%s\" --no-first-run --no-default-browser-check --disable-sync --disable-extensions "
              L"--disable-background-networking --disable-component-update --disable-default-apps --disable-features=Translate,"
              L"OptimizationHints,MediaRouter,AutofillServerCommunication,msEdgeShopping,EdgeCollections --password-store=basic "
@@ -430,6 +433,14 @@ static bool fx_read(HWND w, fx_state *st) {
     memset(st, 0, sizeof *st);
     static wchar_t t[2048];
     if (!IsWindow(w) || GetWindowTextW(w, t, 2048) <= 0) return false;
+    {   /* Firefox appends its name to the page title */
+        static const wchar_t *const tails[] = { L" \u2014 Mozilla Firefox", L" - Mozilla Firefox", NULL };
+        size_t n = wcslen(t);
+        for (int i = 0; tails[i]; i++) {
+            size_t m = wcslen(tails[i]);
+            if (n > m && !wcscmp(t + n - m, tails[i])) { t[n - m] = 0; break; }
+        }
+    }
     wchar_t *p;
     if (!(p = wcsstr(t, L"|f="))) return false;
     st->f = _wtoi(p + 3);
@@ -1138,11 +1149,11 @@ static void idle_with_browser(browser *b) {
     close_fixture(w);
 }
 
-static bool g_desktop;
+static bool g_desktop, g_firefox_m;
 static void write_matrix(void) {
     char path[MAX_PATH];
     FILE *f = NULL;
-    if (g_out) { snprintf(path, sizeof path, "%s\\%s-compatibility-matrix.md", g_out, g_desktop ? "desktop" : "browser"); f = fopen(path, "wb"); }
+    if (g_out) { snprintf(path, sizeof path, "%s\\%s-compatibility-matrix.md", g_out, g_desktop ? "desktop" : g_firefox_m ? "firefox" : "browser"); f = fopen(path, "wb"); }
     if (g_desktop) printf("\n  Desktop compatibility matrix (representative fixtures; real applications such as Telegram Desktop are NOT RUN here)\n");
     else printf("\n  Browser compatibility matrix (local fixtures; real authenticated sites are NOT RUN here)\n");
     if (f && g_desktop) {
@@ -1153,7 +1164,7 @@ static void write_matrix(void) {
         fprintf(f, "| Toolkit | Editor |");
     } else if (f) {
         fprintf(f, "# Browser compatibility matrix (automated, local fixtures)\n\n");
-        fprintf(f, "Real Chrome/Edge processes on the CI runner, tests/fixtures/editors.html, the real LangSwitch.exe. "
+        fprintf(f, "Real browser processes on the CI runner (Chrome and Edge, or Firefox in its own pass), tests/fixtures/editors.html, the real LangSwitch.exe. "
                    "A fixture result is not a result for a real website (ChatGPT, Gmail, ...): those are NOT RUN here.\n\n");
         fprintf(f, "| Browser | Editor |");
         for (int c = 0; c < CAP_COUNT; c++) fprintf(f, " %s |", CAP_NAMES[c]);
@@ -1206,6 +1217,58 @@ static long run_wait(const wchar_t *exe, wchar_t *cmd, DWORD timeout_ms) {
     return (long)code;
 }
 
+static bool g_firefox;
+
+/* Firefox (Gecko): the same browser cases in a fresh profile with first-run
+ * screens, telemetry and updates off. */
+static int firefox_main(void) {
+    static browser ff;
+    memset(&ff, 0, sizeof ff);
+    ff.name = "Firefox";
+    ff.gecko = true;
+    ff.found = app_path(L"firefox.exe", ff.exe);
+    if (!ff.found) {
+        static const wchar_t *const fb[] = { L"C:\\Program Files\\Mozilla Firefox\\firefox.exe", L"C:\\Program Files (x86)\\Mozilla Firefox\\firefox.exe", NULL };
+        for (int i = 0; fb[i] && !ff.found; i++) if (GetFileAttributesW(fb[i]) != INVALID_FILE_ATTRIBUTES) { wcscpy(ff.exe, fb[i]); ff.found = true; }
+    }
+    printf("Firefox: %ls\n", ff.found ? ff.exe : L"(not installed)");
+    if (!ff.found) { NOT_RUN("Mozilla Firefox is not installed"); printf("\n%d not run\n", g_not_run); return 77; }
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    swprintf(ff.profile, MAX_PATH, L"%scsl-fx-firefox", tmp);
+    CreateDirectoryW(ff.profile, NULL);
+    {
+        wchar_t uj[MAX_PATH];
+        swprintf(uj, MAX_PATH, L"%s\\user.js", ff.profile);
+        FILE *f = _wfopen(uj, L"wb");
+        if (f) {
+            static const char *const prefs[] = {
+                "browser.shell.checkDefaultBrowser\", false", "browser.aboutwelcome.enabled\", false",
+                "browser.startup.homepage_override.mstone\", \"ignore\"", "startup.homepage_welcome_url\", \"\"",
+                "startup.homepage_welcome_url.additional\", \"\"", "browser.startup.firstrunSkipsHomepage\", true",
+                "datareporting.policy.dataSubmissionEnabled\", false", "datareporting.healthreport.uploadEnabled\", false",
+                "toolkit.telemetry.reportingpolicy.firstRun\", false", "app.update.disabledForTesting\", true",
+                "browser.tabs.warnOnClose\", false", "browser.warnOnQuit\", false", "browser.sessionstore.resume_from_crash\", false",
+                "extensions.autoDisableScopes\", 15", "browser.newtabpage.enabled\", false", "browser.startup.page\", 0",
+                "trailhead.firstrun.didSeeAboutWelcome\", true", "browser.uitour.enabled\", false", "app.normandy.enabled\", false",
+                "browser.translations.automaticallyPopup\", false", NULL };
+            for (int i = 0; prefs[i]; i++) fprintf(f, "user_pref(\"%s);\n", prefs[i]);
+            fclose(f);
+        }
+    }
+    if (!csl_start()) { fprintf(stderr, "LangSwitch.exe did not start\n"); csl_stop(); return 1; }
+    printf("LangSwitch.exe started (Smart Suggestions on)\n");
+    pump(800);
+    run_browser(&ff, true);
+    browser_quit(&ff);
+    print_latency();
+    write_matrix();
+    csl_stop();
+    printf("\n%d not run\n", g_not_run);
+    printf("check accounting: %d run + %d blocked = %d planned\n", ls_t_run, g_blocked, ls_t_run + g_blocked);
+    return TEST_SUMMARY();
+}
+
 static int desktop_main(void) {
     static browser qt, wf, wpf;
     memset(&qt, 0, sizeof qt); memset(&wf, 0, sizeof wf); memset(&wpf, 0, sizeof wpf);
@@ -1225,8 +1288,25 @@ static int desktop_main(void) {
     wchar_t sys[MAX_PATH];
     GetSystemDirectoryW(sys, MAX_PATH);
     swprintf(wf.exe, MAX_PATH, L"%s\\WindowsPowerShell\\v1.0\\powershell.exe", sys);
-    wcscpy(wpf.exe, wf.exe);
     wf.found = wpf.found = GetFileAttributesW(wf.exe) != INVALID_FILE_ATTRIBUTES;
+    if (wf.found) {
+        /* CSL treats powershell.exe as a console/code context (manual correction
+         * only), as it should for a real PowerShell window. The fixture's WPF and
+         * Windows Forms windows are ordinary application windows, so they are
+         * hosted by a copy of the same program under a neutral name. */
+        wchar_t tmp[MAX_PATH], dir[MAX_PATH], host[MAX_PATH], cmd[MAX_PATH + 64];
+        GetTempPathW(MAX_PATH, tmp);
+        swprintf(dir, MAX_PATH, L"%scsl-dotnet-fixture", tmp);
+        CreateDirectoryW(dir, NULL);
+        swprintf(host, MAX_PATH, L"%s\\csl_dotnet_fixture.exe", dir);
+        if (CopyFileW(wf.exe, host, FALSE)) {
+            swprintf(cmd, MAX_PATH + 64, L"\"%s\" -NoProfile -Command exit 7", host);
+            if (run_wait(host, cmd, 60000) == 7) wcscpy(wf.exe, host);
+        }
+        if (wcscmp(wf.exe, host)) printf("note: the .NET fixtures run in powershell.exe itself (the neutral host copy did not start); "
+                                         "CSL then applies its console/code-context rule to them\n");
+    }
+    wcscpy(wpf.exe, wf.exe);
     if (!wf.found) wf.why_missing = wpf.why_missing = "Windows PowerShell is not available";
     swprintf(wf.args, 2 * MAX_PATH, L"-NoProfile -ExecutionPolicy Bypass -STA -File \"%s\\dotnet_editors.ps1\" winforms", g_fixdir);
     swprintf(wpf.args, 2 * MAX_PATH, L"-NoProfile -ExecutionPolicy Bypass -STA -File \"%s\\dotnet_editors.ps1\" wpf", g_fixdir);
@@ -1262,6 +1342,7 @@ int wmain(int argc, wchar_t **argv) {
     static char out[MAX_PATH];
     if (argc < 4) { fprintf(stderr, "usage: test_browser <LangSwitch.exe> <fixtures dir> <evidence dir> [desktop]\n"); return 2; }
     g_desktop = argc > 4 && !wcscmp(argv[4], L"desktop");
+    g_firefox = g_firefox_m = argc > 4 && !wcscmp(argv[4], L"firefox");
     g_app = argv[1];
     g_fixdir = argv[2];
     WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, out, MAX_PATH, NULL, NULL);
@@ -1271,6 +1352,7 @@ int wmain(int argc, wchar_t **argv) {
     if (!g_en || !g_fa) { fprintf(stderr, "cannot load the test keyboard layouts\n"); return 77; }
 
     if (g_desktop) return desktop_main();
+    if (g_firefox) return firefox_main();
 
     browser chrome = { "Chrome", L"chrome.exe" }, edge = { "Edge", L"msedge.exe" }, chrome_forced = { "Chrome", L"chrome.exe" };
     chrome.found = app_path(L"chrome.exe", chrome.exe);

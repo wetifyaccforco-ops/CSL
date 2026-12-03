@@ -44,6 +44,10 @@ if(WIN32)
     # tests/fixtures/dotnet_editors.ps1). A toolkit that is not installed is NOT RUN.
     add_test(NAME desktop COMMAND test_browser $<TARGET_FILE:LangSwitch> ${PROJECT_SOURCE_DIR}/tests/fixtures ${CMAKE_BINARY_DIR}/native-evidence desktop)
     set_tests_properties(desktop PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
+
+    # Firefox (Gecko), when installed: the browser cases in a fresh profile.
+    add_test(NAME firefox COMMAND test_browser $<TARGET_FILE:LangSwitch> ${PROJECT_SOURCE_DIR}/tests/fixtures ${CMAKE_BINARY_DIR}/native-evidence firefox)
+    set_tests_properties(firefox PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
 endif()
 
 if(WIN32)
