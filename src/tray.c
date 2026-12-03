@@ -3,7 +3,7 @@
  *
  *  - Shell_NotifyIconW with NOTIFYICON_VERSION_4. main.c re-adds the icon when
  *    Explorer broadcasts "TaskbarCreated" after a restart.
- *  - The menu holds only Show / Hide, Start with Windows and Exit.
+ *  - The menu holds only the Island visibility modes and Exit.
  *  - Start with Windows: a quoted command line in HKCU\...\CurrentVersion\Run,
  *    written only when the user ticks it and deleted when they untick it. No
  *    service, no scheduled task, no elevation.
@@ -48,7 +48,12 @@ int ls_tray_menu(HWND owner, const ls_tray_state *st) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return 0;
     /* lifecycle only: every preference lives in the settings window */
-    AppendMenuW(menu, MF_STRING, LS_CMD_TOGGLE, st->overlay_visible ? L"Hide Dynamic Island" : L"Show Dynamic Island");
+    /* Island visibility: the three modes, the current one checked */
+    static const wchar_t *names[LS_VIS_COUNT] = { L"Always visible", L"Suggestions only", L"Hidden" };
+    for (int i = 0; i < LS_VIS_COUNT; i++)
+        AppendMenuW(menu, MF_STRING, (UINT_PTR)(LS_CMD_VIS_ALWAYS + i), names[i]);
+    CheckMenuRadioItem(menu, LS_CMD_VIS_ALWAYS, LS_CMD_VIS_HIDDEN,
+                       (UINT)(LS_CMD_VIS_ALWAYS + (st->visibility >= 0 && st->visibility < LS_VIS_COUNT ? st->visibility : 0)), MF_BYCOMMAND);
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, LS_CMD_EXIT, L"Exit");
     POINT pt;

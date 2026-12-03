@@ -1259,8 +1259,8 @@ TEST(island_click_through_and_intentional_activation) {
     CHECK(cur.x == cx && cur.y == cy);                           /* real input lands where intended */
     mouse_move_abs(wr.left - 200, 700);
     pump(300);
-    CHECK(abs((int)(box.right - box.left) - ls_dip_to_px(68, s)) <= 2);
-    CHECK(abs((int)(box.bottom - box.top) - ls_dip_to_px(26, s)) <= 1);
+    CHECK(abs((int)(box.right - box.left) - ls_dip_to_px(38, s)) <= 2);    /* compact semicircle: 38 x 19 DIP */
+    CHECK(abs((int)(box.bottom - box.top) - ls_dip_to_px(19, s)) <= 1);
     CHECK(!overlay_takes_input(ov));
     POINT mid = { cx, cy };
     CHECK(WindowFromPoint(mid) == c.hwnd);                       /* the app underneath is hit */
@@ -1397,7 +1397,7 @@ TEST(island_click_through_and_intentional_activation) {
     double l0 = now_ms(), released = -1, collapsed = -1;
     while (now_ms() - l0 < 2000) {
         if (released < 0 && !overlay_takes_input(ov)) released = now_ms() - l0;
-        if (island_box(ov, &box) && box.right - box.left <= ls_dip_to_px(70, s)) { collapsed = now_ms() - l0; break; }
+        if (island_box(ov, &box) && box.right - box.left <= ls_dip_to_px(40, s)) { collapsed = now_ms() - l0; break; }
         Sleep(3);
     }
     printf("    after leaving: click-through again after %.0f ms, collapsed after %.0f ms\n", released, collapsed);
@@ -1685,7 +1685,7 @@ TEST(settings_store_first_run_malformed_and_applied) {
         pump(300);
         CHECK(ini_read(text, sizeof text, &len));
         printf("    first run wrote settings.ini (%lu bytes)\n", len);
-        CHECK(strstr(text, "[CSL]") && strstr(text, "version=1"));
+        CHECK(strstr(text, "[CSL]") && strstr(text, "version=2"));
         CHECK(strstr(text, "smart_mode=1") != NULL);                 /* migrated, Automatic stays locked */
         CHECK(strstr(text, "smart_mode=2") == NULL);
         CHECK(strstr(text, "shortcut_settings=Ctrl+Alt+O") != NULL);
@@ -1726,7 +1726,7 @@ TEST(settings_store_first_run_malformed_and_applied) {
         MONITORINFO mi = { sizeof mi };
         GetMonitorInfoW(mon, &mi);
         printf("    150%% / top left: island %ldx%ld at x %ld (work area left %ld)\n", box.right - box.left, box.bottom - box.top, box.left, mi.rcWork.left);
-        CHECK(abs((int)(box.bottom - box.top) - ls_dip_to_px(26 * 1.5f, s)) <= 1);
+        CHECK(abs((int)(box.bottom - box.top) - ls_dip_to_px(19 * 1.5f, s)) <= 1);
         CHECK(abs((int)(box.left - mi.rcWork.left) - ls_dip_to_px(LS_SIDE_MARGIN_DIP, s)) <= 1);
         CHECK(box.top == mi.rcWork.top);
         SetCursorPos(box.left + 10, box.top + 8);
@@ -1830,7 +1830,7 @@ TEST(settings_window_from_the_island_and_shortcut) {
         pump(800);                                                    /* debounced save */
         static char text[16384];
         DWORD len = 0;
-        CHECK(ini_read(text, sizeof text, &len) && strstr(text, "show_island=0") != NULL);
+        CHECK(ini_read(text, sizeof text, &len) && strstr(text, "island_visibility=2") != NULL);
         send_hotkey('H');
         pump(500);
         CHECK(IsWindowVisible(ov));

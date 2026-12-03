@@ -48,6 +48,9 @@
 #define LS_SUGGEST_EXPIRE_MS 12000
 #define LS_TIMER_SAVE      9          /* settings: debounced save */
 #define LS_TIMER_QUIET     10         /* Quiet Mode: a timed pause ends */
+#define LS_TIMER_LANGFB    11         /* language change feedback: its brief display ends */
+#define LS_TIMER_FULLSCREEN 12        /* fullscreen awareness: bounded re-check */
+#define LS_FULLSCREEN_MS   500
 #define LS_SAVE_MS         500
 #define LS_QUIET_CHECK_MS  15000
 /* Global shortcuts: hotkey id = LS_HOTKEY_BASE + ls_shortcut_action. Accept and
@@ -127,8 +130,18 @@ static struct {
     bool tooltips_dirty;
     ls_island island;
 
-    bool want_visible;
+    bool want_visible;          /* the overlay window is shown (follows g.pres.window) */
     bool anim_timer;
+
+    /* Phase 05: visibility modes, language feedback, fullscreen */
+    ls_presence pres;           /* what the overlay may do now */
+    bool reveal, reveal_armed;  /* the Open Dynamic Island shortcut showed a hidden island */
+    bool flash;                 /* Suggestions only: brief language display */
+    bool emphasis;              /* language change emphasis */
+    bool own_switch;            /* the next layout reading follows CSL's own switch */
+    bool poll_on, pointer_on, fs_timer;
+    ls_langfb langfb;
+    ls_fullscreen_state fs;
 
     /* correction */
     ls_prefs prefs;
@@ -221,6 +234,14 @@ static ls_view ls__view(void) {
     v.open_request = g.open_request;
     v.palette = g.palette;
     v.notice = g.notice;
+    v.indicator_hidden = !g.pres.indicator;
+    v.emphasis = g.emphasis;
+    if (g.flash && !g.reveal) {
+        /* the brief language display never activates and never takes the pointer */
+        v.interaction.method = LS_ACTIVATE_SHORTCUT;
+        v.interaction.click_through = true;
+        v.open_request = false;
+    }
     return v;
 }
 
@@ -231,6 +252,8 @@ static void ls__fix_from_segment(int index);
 static void ls__fix_apply_pending(void);
 static void ls__fix_dismiss(void);
 static void ls__fix_result_layout(bool switched);
+static void ls__apply_presence(void);
+static void ls__set_visible(bool visible);
 
 /* Layouts whose short label does not identify them alone (EN-US, EN1, ...):
  * the only ones that get a tooltip. */
@@ -304,6 +327,14 @@ static void ls__render(void) {
     if (more && !g.anim_timer) { SetTimer(g.tray, LS_TIMER_ANIM, LS_ANIM_MS, NULL); g.anim_timer = true; }
     if (!more && g.anim_timer) { KillTimer(g.tray, LS_TIMER_ANIM); g.anim_timer = false; }
 
+    /* A temporary reveal lasts until the island has opened and closed again. */
+    if (g.reveal) {
+        if (res.state != LS_ISLAND_IDLE && res.state != LS_ISLAND_HIDDEN) g.reveal_armed = true;
+        else if (g.reveal_armed && res.progress < 0.001f && !g.island.open) { g.reveal = g.reveal_armed = false; ls__apply_presence(); return; }
+    }
+    /* Nothing left to draw and nothing allowed: no window at all (no region, no input). */
+    if (res.empty && !g.pres.window) { ls__set_visible(false); return; }
+
     if (res.clicked >= 0) ls__request_switch(res.clicked);
     if (res.right_clicked >= 0) ls__fix_from_segment(res.right_clicked);
     if (res.apply) ls__fix_apply_pending();
@@ -316,7 +347,7 @@ static void ls__render(void) {
  * changing near it). Far from the island it polls slowly and renders
  * nothing; nothing about the pointer is kept or reported. */
 static void ls__pointer_tick(void) {
-    if (!g.want_visible || !g.ov.visible) return;
+    if (!g.want_visible || !g.ov.visible || !g.pres.hover) return;
     POINT pt;
     float sc = ls__scale();
     ls_pointer p;
@@ -357,6 +388,36 @@ static bool ls__refresh_layouts(void) {
     return changed;
 }
 
+/* Language change feedback: every verified reading goes through the state
+ * machine, which acts once per real change and never for CSL's own switches,
+ * corrections, undo, an open island, a shown surface or fullscreen. */
+static void ls__language_feedback(uint32_t layout) {
+    ls_langfb_input in;
+    memset(&in, 0, sizeof in);
+    in.layout = layout;
+    in.mode = (ls_visibility)g.settings.island_visibility;
+    in.enabled = g.settings.lang_feedback;
+    in.when_hidden = g.settings.lang_feedback_hidden;
+    in.fullscreen = g.fs.active;
+    in.busy = g.own_switch || g.pending.active || g.fix_switching || g.notice.kind != LS_NOTICE_NONE || g.reveal ||
+              g.island.open || (g.last_state != LS_ISLAND_IDLE && g.last_state != LS_ISLAND_HIDDEN);
+    g.own_switch = false;
+    ls_langfb_action a = ls_langfb_update(&g.langfb, &in);
+    if (a == LS_LANGFB_NONE) return;
+    g.emphasis = true;
+    g.flash = a == LS_LANGFB_FLASH;
+    SetTimer(g.tray, LS_TIMER_LANGFB, (UINT)(LS_LANG_FEEDBACK_SECONDS * 1000.0f), NULL);
+    if (g.flash) ls__apply_presence();
+}
+
+static void ls__language_feedback_end(void) {
+    KillTimer(g.tray, LS_TIMER_LANGFB);
+    bool was_flash = g.flash;
+    g.flash = g.emphasis = false;
+    if (was_flash) ls__apply_presence();
+    else ls__render();
+}
+
 /* Reads the foreground application's layout from Windows and shows it. */
 static void ls__sync(bool reposition) {
     ls_kb_target t = ls_kb_query();
@@ -368,6 +429,7 @@ static void ls__sync(bool reposition) {
             idx = ls_kb_index_of(&g.layouts, t.hkl);
         }
         if (idx != g.active) { g.active = idx; dirty = true; }
+        if (idx >= 0) ls__language_feedback((uint32_t)(uintptr_t)t.hkl);
         if (reposition) {
             HMONITOR before = g.monitor;
             UINT dpi = g.dpi;
@@ -430,6 +492,7 @@ static void ls__verify_tick(void) {
             ls__fix_result_layout(now == g.pending.want);
         }
     }
+    if (done) g.own_switch = true;   /* the reading that follows is CSL's own switch: no feedback */
     ls__sync(false);   /* the indicator follows Windows either way */
 }
 
@@ -456,6 +519,7 @@ static void ls__suggest_keys(bool on) {
 static void ls__show_feedback(const char *msg, bool ok, ls_feedback_icon icon) {
     ls__suggest_keys(false);
     if (ok && !g.settings.feedback) { ls__clear_notice_quiet(); return; }   /* problems are always shown */
+    if (!g.pres.notices) { ls__clear_notice_quiet(); return; }             /* Hidden or fullscreen: nothing is presented */
     snprintf(g.notice_msg, sizeof g.notice_msg, "%s", msg);
     memset(&g.notice, 0, sizeof g.notice);
     g.notice.kind = LS_NOTICE_RESULT;
@@ -464,7 +528,7 @@ static void ls__show_feedback(const char *msg, bool ok, ls_feedback_icon icon) {
     g.notice.icon = icon;
     KillTimer(g.tray, LS_TIMER_EXPIRE);
     SetTimer(g.tray, LS_TIMER_NOTICE, LS_RESULT_MS, NULL);
-    ls__render();
+    ls__apply_presence();
 }
 
 static void ls__show_result(const char *msg, bool ok) { ls__show_feedback(msg, ok, ok ? LS_FEEDBACK_CHECK : LS_FEEDBACK_WARNING); }
@@ -474,7 +538,7 @@ static void ls__clear_notice_quiet(void) {
     memset(&g.notice, 0, sizeof g.notice);
     KillTimer(g.tray, LS_TIMER_NOTICE);
     KillTimer(g.tray, LS_TIMER_EXPIRE);
-    ls__render();
+    ls__apply_presence();   /* Suggestions only: the surface shrinks away, then the window goes */
 }
 
 static void ls__clear_notice(void) {
@@ -483,10 +547,15 @@ static void ls__clear_notice(void) {
     memset(&g.notice, 0, sizeof g.notice);
     KillTimer(g.tray, LS_TIMER_NOTICE);
     KillTimer(g.tray, LS_TIMER_EXPIRE);
-    ls__render();
+    ls__apply_presence();   /* Suggestions only: the surface shrinks away, then the window goes */
 }
 
 static void ls__show_suggestion(void) {
+    if (!g.pres.notices) {                     /* nowhere to show it: nothing is suggested */
+        SecureZeroMemory(&g.fix, sizeof g.fix);
+        ls__clear_notice();
+        return;
+    }
     memset(&g.notice, 0, sizeof g.notice);
     g.notice.kind = LS_NOTICE_SUGGESTION;
     g.notice.from_label = ls__lang_label(g.fix.from);
@@ -497,7 +566,7 @@ static void ls__show_suggestion(void) {
     KillTimer(g.tray, LS_TIMER_NOTICE);
     SetTimer(g.tray, LS_TIMER_EXPIRE, LS_SUGGEST_EXPIRE_MS, NULL);   /* re-armed while it is updated */
     ls__suggest_keys(true);
-    ls__render();
+    ls__apply_presence();
 }
 
 /* Text and layout are separate outcomes: success is only both verified. */
@@ -580,7 +649,7 @@ static bool ls__dismissed(uint32_t fp) {
 /* Smart: after a typing pause, look at the text before the caret. */
 static void ls__smart_tick(void) {
     KillTimer(g.tray, LS_TIMER_SMART);
-    if (g.prefs.smart == LS_SMART_OFF || !g.want_visible || (ls_settings_window_is_open(&g.win) && GetForegroundWindow() == g.win.hwnd)) return;
+    if (g.prefs.smart == LS_SMART_OFF || !g.pres.smart || (ls_settings_window_is_open(&g.win) && GetForegroundWindow() == g.win.hwnd)) return;
     if (g.notice.kind == LS_NOTICE_SUGGESTION && !g.fix.smart) return;   /* a manual preview waits for the user */
     ls_kb_target t = ls_kb_query();
     if (!t.valid || t.process == g.pid) return;
@@ -634,28 +703,92 @@ static void ls__smart_apply_mode(void) {
 
 /* ---- visibility ---- */
 
+/* Shows or hides the overlay window itself. Hidden, it has no region, takes
+ * no input and no pointer is polled. */
 static void ls__set_visible(bool visible) {
+    if (visible == g.want_visible && visible == g.ov.visible) return;
     g.want_visible = visible;
     if (visible) {
-        ls__refresh_layouts();
         ls__update_monitor(GetForegroundWindow());
         g.last_frame.QuadPart = 0;
-        SetTimer(g.tray, LS_TIMER_POLL, LS_POLL_MS, NULL);
-        g.pointer_ms = LS_POINTER_FAR_MS;
-        SetTimer(g.tray, LS_TIMER_POINTER, g.pointer_ms, NULL);
         ls__sync(false);
         ls__render();
     } else {
-        KillTimer(g.tray, LS_TIMER_POLL);
         KillTimer(g.tray, LS_TIMER_ANIM);
-        KillTimer(g.tray, LS_TIMER_POINTER);
-        g.pointer_ms = 0;
         g.anim_timer = false;
         ls_island_init(&g.island);
+        g.last_state = LS_ISLAND_HIDDEN;
         ls_overlay_set_click_through(&g.ov, true);
         g.interactive = false;
         ls_overlay_show(&g.ov, false);
     }
+}
+
+static bool ls__smart_active(void);
+
+/* Everything that follows from the visibility mode and the moment: the
+ * overlay window, layout polling, pointer polling, fullscreen checks and smart
+ * observation. The saved mode is only read here, never changed. */
+static void ls__apply_presence(void) {
+    ls_presence_input in;
+    memset(&in, 0, sizeof in);
+    in.mode = (ls_visibility)g.settings.island_visibility;
+    in.fullscreen = g.fs.active;
+    in.notice = g.notice.kind != LS_NOTICE_NONE;
+    in.reveal = g.reveal;
+    in.flash = g.flash;
+    bool smart_before = g.pres.smart;
+    g.pres = ls_presence_decide(&in);
+
+    /* the active layout is read while anything can show it */
+    bool poll = g.pres.window || (g.pres.layout_feedback && g.settings.island_visibility == LS_VIS_SUGGESTIONS &&
+                                  g.settings.lang_feedback && g.settings.lang_feedback_hidden);
+    if (poll && !g.poll_on) {
+        ls__refresh_layouts();
+        g.langfb.known = false;                  /* a fresh start: nothing missed is replayed */
+        SetTimer(g.tray, LS_TIMER_POLL, LS_POLL_MS, NULL);
+    } else if (!poll && g.poll_on) {
+        KillTimer(g.tray, LS_TIMER_POLL);
+    }
+    g.poll_on = poll;
+    /* the pointer is polled only where hover can activate the island */
+    bool pointer = g.pres.window && g.pres.hover;
+    if (pointer && !g.pointer_on) { g.pointer_ms = LS_POINTER_FAR_MS; SetTimer(g.tray, LS_TIMER_POINTER, g.pointer_ms, NULL); }
+    else if (!pointer && g.pointer_on) { KillTimer(g.tray, LS_TIMER_POINTER); g.pointer_ms = 0; }
+    g.pointer_on = pointer;
+    /* fullscreen is watched while it could hide something */
+    bool fs = g.settings.hide_fullscreen && g.settings.island_visibility != LS_VIS_HIDDEN;
+    if (fs && !g.fs_timer) SetTimer(g.tray, LS_TIMER_FULLSCREEN, LS_FULLSCREEN_MS, NULL);
+    else if (!fs && g.fs_timer) KillTimer(g.tray, LS_TIMER_FULLSCREEN);
+    g.fs_timer = fs;
+    if (smart_before != g.pres.smart) {
+        ls_prefs_from_settings(&g.settings, ls__smart_active(), &g.prefs);
+        ls__smart_apply_mode();
+    }
+
+    if (g.pres.window) {
+        if (!g.want_visible || !g.ov.visible) ls__set_visible(true);
+        else ls__render();
+    } else if (g.want_visible) {
+        /* Hidden and fullscreen go at once; a finished surface shrinks away first */
+        if (g.fs.active || g.settings.island_visibility == LS_VIS_HIDDEN || !g.ov.visible) ls__set_visible(false);
+        else ls__render();
+    }
+}
+
+/* Fullscreen awareness: enter hides and suspends, exit restores the mode;
+ * stale surfaces are dropped and nothing accumulated is replayed. */
+static void ls__fullscreen_check(void) {
+    bool detected = g.settings.hide_fullscreen && g.settings.island_visibility != LS_VIS_HIDDEN && ls_fullscreen_foreground(g.pid);
+    ls_fs_change c = ls_fullscreen_update(&g.fs, g.settings.hide_fullscreen && g.settings.island_visibility != LS_VIS_HIDDEN, detected);
+    if (c == LS_FS_SAME) return;
+    if (g.notice.kind == LS_NOTICE_SUGGESTION) ls__fix_dismiss();
+    else ls__clear_notice();
+    KillTimer(g.tray, LS_TIMER_LANGFB);
+    g.flash = g.emphasis = false;
+    g.reveal = g.reveal_armed = false;
+    g.langfb.known = false;
+    ls__apply_presence();
 }
 
 /* The island's colors: the system appearance with the chosen theme. High
@@ -750,7 +883,8 @@ static void ls__pause_shortcuts(bool pause) {
 }
 
 static bool ls__smart_active(void) {
-    return g.settings.smart_mode != 0 && g.settings.show_island && !ls_quiet_active(&g.settings, (int64_t)time(NULL));
+    /* independent of visibility, except that Hidden and fullscreen suspend observation */
+    return g.settings.smart_mode != 0 && g.pres.smart && !ls_quiet_active(&g.settings, (int64_t)time(NULL));
 }
 
 /* Everything that follows from the settings, applied at once; save=true
@@ -763,18 +897,21 @@ static void ls__settings_changed(bool save) {
     g.interaction.drag_protection = g.settings.drag_protection;
     g.palette = ls__palette_for(g.settings.theme);
     ls_fix_set_trailing_space(g.settings.trailing_space);
+    if (g.settings.island_visibility == LS_VIS_HIDDEN && g.notice.kind == LS_NOTICE_SUGGESTION) ls__fix_dismiss();   /* nothing invisible is suggested */
+    if (!g.settings.lang_feedback && (g.flash || g.emphasis)) { KillTimer(g.tray, LS_TIMER_LANGFB); g.flash = g.emphasis = false; }
+    ls__fullscreen_check();                 /* the preference may have ended (or allowed) suppression */
+    ls__apply_presence();
     ls_prefs_from_settings(&g.settings, ls__smart_active(), &g.prefs);
     ls__smart_apply_mode();
     if (g.settings.quiet == LS_QUIET_UNTIL) SetTimer(g.tray, LS_TIMER_QUIET, LS_QUIET_CHECK_MS, NULL);
     else KillTimer(g.tray, LS_TIMER_QUIET);
-    if (g.settings.show_island != g.want_visible) ls__set_visible(g.settings.show_island);
-    else ls__render();
     if (save) SetTimer(g.tray, LS_TIMER_SAVE, LS_SAVE_MS, NULL);
 }
 
-static void ls__set_island_shown(bool show) {
-    g.settings.show_island = show;
-    if (!show && g.notice.kind == LS_NOTICE_SUGGESTION) ls__fix_dismiss();   /* nothing invisible is suggested */
+/* Tray and shortcut: Hidden <-> the preferred visible mode, or a mode chosen in the tray menu. */
+static void ls__set_visibility_mode(int mode, bool toggle) {
+    if (toggle) ls_settings_toggle_visibility(&g.settings);
+    else ls_settings_set_visibility(&g.settings, mode);
     ls__settings_changed(true);
     ls_settings_window_refresh(&g.win);
 }
@@ -938,11 +1075,12 @@ static LRESULT CALLBACK ls__overlay_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static void ls__set_island_shown(bool show);
-
 static void ls__tray_command(int cmd) {
     switch (cmd) {
-    case LS_CMD_TOGGLE: ls__set_island_shown(!g.settings.show_island); break;
+    case LS_CMD_TOGGLE: ls__set_visibility_mode(0, true); break;
+    case LS_CMD_VIS_ALWAYS: case LS_CMD_VIS_SUGGESTIONS: case LS_CMD_VIS_HIDDEN:
+        ls__set_visibility_mode(cmd - LS_CMD_VIS_ALWAYS, false);
+        break;
     case LS_CMD_EXIT: DestroyWindow(g.tray); break;
     }
 }
@@ -951,7 +1089,8 @@ static void ls__tray_command(int cmd) {
 static void ls__tray_menu(HWND hwnd) {
     ls_tray_state st;
     memset(&st, 0, sizeof st);
-    st.overlay_visible = g.settings.show_island;
+    st.overlay_visible = g.settings.island_visibility != LS_VIS_HIDDEN;
+    st.visibility = g.settings.island_visibility;
     ls__tray_command(ls_tray_menu(hwnd, &st));
 }
 
@@ -965,7 +1104,7 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         switch (LOWORD(lp)) {
         case NIN_SELECT:
         case NIN_KEYSELECT:
-            ls__set_island_shown(!g.settings.show_island);
+            ls__set_visibility_mode(0, true);
             break;
         case WM_CONTEXTMENU:
             ls__tray_menu(hwnd);
@@ -973,7 +1112,8 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case LS_WM_SHOW:
-        ls__set_island_shown(true);
+        /* started again: bring a hidden island back in its preferred visible mode */
+        if (g.settings.island_visibility == LS_VIS_HIDDEN) ls__set_visibility_mode(0, true);
         return 0;
     case LS_WM_SETTINGS:
         ls__open_settings();
@@ -993,6 +1133,7 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ls__smart_tick();
         } else if (wp == LS_TIMER_NOTICE) {
             ls__clear_notice();
+            ls__apply_presence();
         } else if (wp == LS_TIMER_SAVE) {
             KillTimer(hwnd, LS_TIMER_SAVE);
             ls_store_save(&g.settings);
@@ -1003,6 +1144,10 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         } else if (wp == LS_TIMER_SETTLE) {
             KillTimer(hwnd, LS_TIMER_SETTLE);
             ls_fix_settle_caret(&g.fix);
+        } else if (wp == LS_TIMER_LANGFB) {
+            ls__language_feedback_end();
+        } else if (wp == LS_TIMER_FULLSCREEN) {
+            ls__fullscreen_check();
         } else if (wp == LS_TIMER_EXPIRE) {
             if (g.notice.kind == LS_NOTICE_SUGGESTION) ls__fix_dismiss();
             KillTimer(hwnd, LS_TIMER_EXPIRE);
@@ -1012,11 +1157,21 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         switch ((int)wp - LS_HOTKEY_BASE) {
         case LS_SC_MANUAL: ls__fix_start(LS_LANG_NONE); break;
         case LS_SC_UNDO: ls__undo(); break;
-        case LS_SC_OPEN_ISLAND: if (g.want_visible) { g.open_request = true; ls__render(); } break;
+        case LS_SC_OPEN_ISLAND:
+            /* a temporary reveal in any mode; the configured mode returns when the island closes */
+            if (!g.pres.indicator || g.flash) {
+                if (g.flash) { KillTimer(g.tray, LS_TIMER_LANGFB); g.flash = g.emphasis = false; }
+                g.reveal = true;
+                g.reveal_armed = false;
+                ls__apply_presence();
+            }
+            g.open_request = true;
+            ls__render();
+            break;
         case LS_SC_ACCEPT: if (g.notice.kind == LS_NOTICE_SUGGESTION) ls__fix_apply_pending(); break;
         case LS_SC_DISMISS: if (g.notice.kind == LS_NOTICE_SUGGESTION) ls__fix_dismiss(); break;
         case LS_SC_SETTINGS: ls__open_settings(); break;
-        case LS_SC_VISIBILITY: ls__set_island_shown(!g.settings.show_island); break;
+        case LS_SC_VISIBILITY: ls__set_visibility_mode(0, true); break;
         default: break;
         }
         return 0;
@@ -1057,6 +1212,7 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 static void CALLBACK ls__on_foreground(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG obj, LONG child,
                                        DWORD thread, DWORD time) {
     (void)hook; (void)event; (void)hwnd; (void)obj; (void)child; (void)thread; (void)time;
+    if (g.fs_timer) ls__fullscreen_check();   /* a fullscreen application came forward or left */
     if (!g.want_visible) return;
     DWORD pid = 0;
     HWND fg = GetForegroundWindow();
@@ -1183,6 +1339,8 @@ int WINAPI wWinMain(_In_ HINSTANCE inst, _In_opt_ HINSTANCE prev, _In_ PWSTR cmd
     KillTimer(g.tray, LS_TIMER_POLL);
     KillTimer(g.tray, LS_TIMER_ANIM);
     KillTimer(g.tray, LS_TIMER_VERIFY);
+    KillTimer(g.tray, LS_TIMER_LANGFB);
+    KillTimer(g.tray, LS_TIMER_FULLSCREEN);
     ls_overlay_destroy(&g.ov);
     if (g.icon_small) DestroyIcon(g.icon_small);
     cui_destroy(g.ui);

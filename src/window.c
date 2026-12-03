@@ -20,6 +20,8 @@
 #include "ls_win.h"
 
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <shellapi.h>
 #include <shellscalingapi.h>
 #include <string.h>
 
@@ -201,4 +203,44 @@ void ls_overlay_set_tooltips(ls_overlay *o, const ls_layout_list *list, const ls
         ti.lpszText = (LPWSTR)list->items[i].name;
         SendMessageW(o->tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
     }
+}
+
+/* ---- fullscreen awareness ---- */
+
+bool ls_fullscreen_foreground(DWORD own_pid) {
+    ls_fullscreen_probe p;
+    memset(&p, 0, sizeof p);
+    HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindow(fg)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    p.own = pid == own_pid;
+    wchar_t cls[64];
+    if (GetClassNameW(fg, cls, 64))
+        p.shell = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") ||
+                  !wcscmp(cls, L"Shell_SecondaryTrayWnd");
+    BOOL cloaked = FALSE;
+    if (FAILED(DwmGetWindowAttribute(fg, DWMWA_CLOAKED, &cloaked, sizeof cloaked))) cloaked = FALSE;
+    p.cloaked = !IsWindowVisible(fg) || IsIconic(fg) || cloaked;
+    RECT wr;
+    if (!GetWindowRect(fg, &wr)) return false;
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONULL);
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return false;
+    p.has_window = true;
+    p.window = (ls_recti){ wr.left, wr.top, wr.right, wr.bottom };
+    p.monitor = (ls_recti){ mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom };
+    p.work = (ls_recti){ mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom };
+    p.maximized = IsZoomed(fg) != 0;
+    p.caption = (GetWindowLongPtrW(fg, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
+    /* the shell is asked only when the geometry alone is not conclusive */
+    bool covers = wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right &&
+                  wr.bottom >= mi.rcMonitor.bottom;
+    if (covers && (p.maximized || p.caption)) {
+        QUERY_USER_NOTIFICATION_STATE q;
+        if (SUCCEEDED(SHQueryUserNotificationState(&q))) p.shell_state = (int)q;
+    }
+    return ls_fullscreen_detect(&p);
 }

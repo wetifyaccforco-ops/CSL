@@ -129,6 +129,11 @@ HMONITOR ls_pick_monitor(HWND foreground);
 /* Work area and effective DPI of a monitor. */
 bool ls_monitor_info(HMONITOR mon, ls_recti *work, UINT *dpi);
 
+/* Is the foreground window a fullscreen application (ls_fullscreen_detect on
+ * its window and monitor geometry, the shell's notification state as a
+ * confirming signal)? Any failure reads as "not fullscreen". */
+bool ls_fullscreen_foreground(DWORD own_pid);
+
 /* Makes the window region the island's shape (px, window coordinates): square
  * top corners, rounded lower corners. Unchanged shapes are not re-applied. */
 bool ls_overlay_set_region(ls_overlay *o, int x, int y, int w, int h, int radius);
@@ -150,12 +155,14 @@ void ls_overlay_set_tooltips(ls_overlay *o, const ls_layout_list *list, const ls
 
 enum {
     LS_CMD_TOGGLE = 1001, LS_CMD_STARTUP = 1002, LS_CMD_EXIT = 1003,
-    LS_CMD_SMART_OFF = 1004, LS_CMD_SMART_SUGGEST = 1005, LS_CMD_SMART_AUTO = 1006, LS_CMD_PAUSE_APP = 1007
+    LS_CMD_SMART_OFF = 1004, LS_CMD_SMART_SUGGEST = 1005, LS_CMD_SMART_AUTO = 1006, LS_CMD_PAUSE_APP = 1007,
+    LS_CMD_VIS_ALWAYS = 1008, LS_CMD_VIS_SUGGESTIONS = 1009, LS_CMD_VIS_HIDDEN = 1010   /* + ls_visibility */
 };
 
 /* What the tray menu shows. */
 typedef struct ls_tray_state {
     bool overlay_visible, startup_enabled;
+    int visibility;              /* ls_visibility: the checked Island visibility item */
     int smart_mode;              /* ls_smart_mode */
     bool auto_available;         /* Automatic passed its acceptance gate */
     const wchar_t *app;          /* the application smart correction can be paused for, or NULL */
@@ -318,6 +325,7 @@ typedef struct ls_settings_window {
     ls_settings_info_fn info_fn;
     ls_settings_result_fn result_fn;
     void *user;
+    ls_title_theme title;        /* this window's native title bar theme (applied before it is shown) */
 } ls_settings_window;
 
 #define LS_SETTINGS_CLASS L"CSL.Settings"
