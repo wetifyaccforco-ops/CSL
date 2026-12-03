@@ -151,7 +151,7 @@ void ls_fix_manual(ls_fix *f, ls_lang target, const ls_layout_list *list, HKL cu
             if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')) lat++;
             else if (c >= 0x0600 && c <= 0x06FF) ar++;
         }
-        g_sel_diag = (lat > 99 ? 99 : lat) * 1000000 + (ar > 99 ? 99 : ar) * 10000 + (f->sel.len > 9999 ? 9999 : f->sel.len);
+        g_sel_diag = (lat > 99 ? 99 : lat) * 1000000 + (ar > 99 ? 99 : ar) * 10000 + f->sel.len;   /* len <= LS_SEL_MAX */
     }
     char in[LS_CORR_MAX];
     int n = ls__to_u8(f->sel.text, f->sel.len, in, LS_CORR_MAX, NULL);
@@ -185,6 +185,7 @@ void ls_fix_manual(ls_fix *f, ls_lang target, const ls_layout_list *list, HKL cu
     if (!ls_correct(in, n, &o, &c)) { f->state = LS_FIX_NOTHING; f->reason = "Nothing to correct"; return; }
     f->from = c.from; f->to = c.to;
     f->olen = f->sel.len;
+    if (f->olen < 0 || f->olen > LS_SEL_MAX) { f->state = LS_FIX_DECLINED; f->reason = "Selection too long"; return; }
     memcpy(f->original, f->sel.text, (size_t)f->olen * sizeof(wchar_t));
     f->clen = ls__to_u16(c.text, c.text_len, f->corrected, LS_SEL_MAX + 1);
     if (f->clen <= 0) { f->reason = "Result too long"; return; }
