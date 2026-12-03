@@ -95,3 +95,23 @@ CI runner, see README > Tests). The rows below still need a person on a real Win
 | 70 | Fullscreen video | YouTube fullscreen (F in Edge or Chrome), a fullscreen media player, a PowerPoint slide show, a borderless or exclusive fullscreen game | The island disappears while fullscreen; no language feedback or suggestion over it; it comes back when fullscreen ends, with no replayed notifications | NOT RUN |
 | 71 | Maximized is not fullscreen | Maximize Edge, Notepad and VS Code (also with an auto-hidden taskbar) | The island stays visible | NOT RUN |
 | 72 | Hide in fullscreen off | Turn it off in Settings > Behavior; repeat 70 | The island stays as configured; Island visibility is never changed by fullscreen | NOT RUN |
+
+## Phase 06 Editor compatibility (owner-side acceptance)
+
+Automated coverage: `browser` (Chrome, Edge), `firefox`, `electron` and `desktop` (Qt 6,
+Windows Forms, WPF) on the CI runner, with local fixtures only; see
+`docs/compatibility-matrix.md`. Rows 32 above ("Unsupported editors") is superseded by these rows
+for the editors listed here. Use the test phrases `hello sghl lk world` (select `sghl lk`), the
+Persian-layout `اثممخ صخقمی` (select it) and, for Smart Suggestions, type
+`sghl lk nhvl thvsd ld k,dsl ` on the English layout.
+
+| # | Scenario | Steps | Expected | Status |
+|---|---|---|---|---|
+| 73 | Chrome / Edge composer | Signed in to your own chat site (e.g. ChatGPT) in Chrome and Edge: manual correction EN->FA and FA->EN in the message box, then keep typing, then Ctrl+Alt+Backspace | Only the selected words change; caret after them; typing continues; Undo restores them and the layout; Enter is never pressed (no message sent) | NOT RUN |
+| 74 | Smart Suggestions in a composer | Same box: type the Smart phrase | One aggregated suggestion `سلام من دارم فارسی می‌نویسم`; Apply replaces exactly the phrase (ZWNJ kept); typing continues in Persian | NOT RUN |
+| 75 | Multi-paragraph selection | In a composer, Shift+Enter between two wrong-layout lines, select both, Ctrl+Alt+Space | Both lines corrected, line break kept, nothing sent | NOT RUN |
+| 76 | Telegram Desktop | Signed in, any chat (e.g. Saved Messages): rows 73-75 in the message field, then an Enter-free check that nothing was sent until you press Enter yourself | Same as 73-75. Telegram is built on Qt 6: the automated Qt composer fixture passes every capability, but the real application has not been tested | NOT RUN |
+| 77 | Firefox | Rows 73-74 in Firefox | Same as 73-74 | NOT RUN |
+| 78 | VS Code | Chat input: rows 73-74. Code editor: Ctrl+Alt+Space on a selection | Chat input as 73-74; code editor: manual correction only, no suggestions while typing | NOT RUN |
+| 79 | Word / Outlook | Rows 73-74 in a document / a new mail | Record the result per capability (no automated evidence exists) | NOT RUN |
+| 80 | Secure fields | Your bank's or e-mail's password and one-time-code fields, in each browser | Nothing read, nothing changed, no suggestion | NOT RUN |

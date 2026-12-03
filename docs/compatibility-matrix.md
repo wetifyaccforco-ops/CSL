@@ -1,29 +1,73 @@
 # Application compatibility matrix
 
-PASS = verified on a running Windows desktop; FAIL = verified not to work;
-NOT RUN = not tested; UNSUPPORTED = by design or no safe adapter. A PASS on the
-CI runner (Windows Server 2022 desktop session of GitHub Actions) is marked as
-such; the owner's Windows 11 PC has not run these checks yet.
+PASS = verified by an automated test on a running Windows desktop (the GitHub
+Actions `windows-2022` runner, real processes, the real `LangSwitch.exe`);
+FAIL = verified not to work; NOT RUN = not tested; UNSUPPORTED = by design or
+no safe adapter. Results for **representative fixtures** (a toolkit's standard
+control in a test program, or a local test page in a real browser) are kept
+apart from results for **actual applications**. The owner's Windows 11 PC has
+not run these checks; the manual acceptance procedure is in
+`docs/manual-test-checklist.md`.
 
-| Application / control | Language switching | Selection extraction | Manual correction | Smart suggestions | Automatic | Verified exact-span replacement | Focus retention | Undo |
-|---|---|---|---|---|---|---|---|---|
-| Native Win32 Edit (test fixture, separate process) | PASS (CI) | PASS (CI) | PASS (CI) | PASS (CI) | UNSUPPORTED (gate not met) | PASS (CI) | PASS (CI) | PASS (CI) |
-| Notepad (classic, CI runner) | PASS (CI) | see CI log | see CI log | NOT RUN | UNSUPPORTED | see CI log | PASS (CI) | NOT RUN |
-| Notepad (Windows 11, RichEditD2DPT) | NOT RUN | NOT RUN | NOT RUN | NOT RUN | UNSUPPORTED | NOT RUN | NOT RUN | NOT RUN |
-| Microsoft Word | NOT RUN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | NOT RUN | UNSUPPORTED |
-| Telegram Desktop | NOT RUN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | NOT RUN | UNSUPPORTED |
-| Microsoft Edge / Google Chrome (inputs, text areas) | NOT RUN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | NOT RUN | UNSUPPORTED |
-| Visual Studio Code | NOT RUN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | NOT RUN | UNSUPPORTED |
-| Windows Terminal | NOT RUN | UNSUPPORTED (excluded) | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | NOT RUN | UNSUPPORTED |
-| Password fields | n/a | declined, PASS (CI) | declined, PASS (CI) | declined, PASS (CI) | UNSUPPORTED | n/a | PASS (CI) | n/a |
-| Read-only fields | n/a | declined, PASS (CI) | declined, PASS (CI) | declined | UNSUPPORTED | n/a | PASS (CI) | n/a |
-| Elevated applications | refused by Windows (UIPI), NOT RUN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | NOT RUN | UNSUPPORTED |
-| Mixed-DPI monitors | NOT RUN | n/a | n/a | n/a | n/a | n/a | NOT RUN | n/a |
+Per-editor, per-capability results of every CI run are written to
+`build/native-evidence/{browser,desktop,firefox,electron}-compatibility-matrix.md`
+(test evidence artifact); real applications go to `application-compatibility-matrix.md`. This page summarizes them; the CI run and commit of
+each statement are given below the tables.
 
-Why UNSUPPORTED for Word, Telegram, Chromium and VS Code: they do not expose
-their text through the Edit/RichEdit messages, and this candidate has no UI
-Automation adapter yet. The planned adapter (UIA TextPattern for selection,
-clipboard fallback for replacement under the safeguards of the specification)
-is not implemented, so these editors fail closed: the shortcut shows "Not
-supported in this app" and nothing is touched. Language switching itself works
-there as before (owner-confirmed for the Phase 1 build).
+## Representative fixtures (automated, CI)
+
+| Technology | Fixture | Text model | Manual EN->FA / FA->EN | Multi-line | Smart Suggestions (aggregated, Apply) | Caret continuation | Undo | Layout switched | Secure / read-only refusal | Stale / race refusal | Automatic |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Win32 Edit, RichEdit 2.0 / 5.0 | `tests/test_native.c` | Win32 messages | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | UNSUPPORTED (gate) |
+| Chrome (Chromium) | `tests/fixtures/editors.html`: input, search, textarea, React-controlled input, contenteditable (plain, paragraphs, bold/italic/link), ProseMirror-, Lexical-, Slate-, Quill-style composers, iframe editor | IAccessible2 (logical order), UI Automation fallback | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | UNSUPPORTED (gate) |
+| Microsoft Edge (Chromium) | same page | same | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | UNSUPPORTED (gate) |
+| Electron 33 (Chromium 130) | same page in a BrowserWindow (`tests/fixtures/electron_main.js`) | same | PASS | PASS (see note 3) | PASS | PASS | PASS | PASS | PASS | PASS | UNSUPPORTED (gate) |
+| Firefox (Gecko) | same page | IAccessible2 (UI Automation for focus) | PARTIAL: input, search, pm, ce paragraphs PASS; textarea FAIL (manual EN->FA in run 47198737639) | PARTIAL: ce_multi FAIL in run 47198737639 | PARTIAL: input observation FAIL in run 47198737639 | PASS where corrected | PASS where corrected | PARTIAL | PASS | PASS | UNSUPPORTED (gate) |
+| Qt 6 widgets | `tests/fixtures/qt_editors.py` (PySide6 6.8.1): QLineEdit, QTextEdit as a Telegram-style composer (Enter sends), QPlainTextEdit, rich QTextEdit with bold/italic/link | UI Automation (Qt's bridge) | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | UNSUPPORTED (gate) |
+| Windows Forms | `tests/fixtures/dotnet_editors.ps1`: TextBox (single, multi-line), RichTextBox | Win32 messages (WinForms superclasses Edit/RichEdit) | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | UNSUPPORTED (gate) |
+| WPF | same script: TextBox (single, multi-line), RichTextBox, PasswordBox | UI Automation | PASS | PASS | PASS | PASS | PASS | PASS | PASS | PASS | UNSUPPORTED (gate) |
+
+Formatting (bold, italic, link around the corrected words) is kept: PASS in
+Chrome, Edge, Electron, Firefox (contenteditable) and Qt (rich QTextEdit).
+
+## Actual applications
+
+| Application | Status | Why |
+|---|---|---|
+| Telegram Desktop (official portable build 7.5.0) | NOT RUN (automated test added, first result pending) | CTest `application` signs the official, signed client in to a Telegram *test-environment* account (no personal account, no SMS; `tests/fixtures/telegram_login.ps1`) and runs manual EN->FA, FA->EN, multi-line, Smart Suggestions, caret continuation, layout and Undo in Saved Messages, reading the text back with Telegram's own Copy. Until that passes, the Qt 6 fixture is NOT evidence for Telegram. Owner-side acceptance in the production client: `docs/manual-test-checklist.md`, rows 73-76. |
+| ChatGPT, Gmail and other signed-in websites | NOT RUN | Need an authenticated account; never accessed. The fixture page reproduces their editor techniques (ProseMirror-, Lexical-, Slate-, Quill-style composers). |
+| Visual Studio Code (official archive 1.106.3) | NOT RUN (automated test added, first result pending) | CTest `application` runs the code editor (code context by design: manual correction only, no suggestions). Copilot chat needs a signed-in account: owner-side, checklist row 78. |
+| Notepad (Windows Server 2022) | NOT RUN (automated test added, first result pending) | CTest `application`, classic Win32 Edit. |
+| Microsoft Word, Outlook | NOT RUN | Not installed on the runner (Office needs a licence). Word's document exposes UI Automation TextPattern; no automated evidence yet. |
+| Windows Terminal, consoles | UNSUPPORTED (by design) | Code/terminal context: manual only at most, never observed. |
+| Elevated applications | UNSUPPORTED | Windows (UIPI) refuses input from a non-elevated process; CSL refuses before acting. |
+
+## Notes
+
+1. Chromium's UI Automation text for a right-to-left line that contains a
+   ZWNJ or mixed directions is not in logical order (CI run 47138820128 unit
+   map). Chromium editors therefore use the IAccessible2 text model
+   (`src/ia2.c`): logical UTF-16 offsets, verified per transaction; UI
+   Automation remains the fallback with an extra guard (the text about to be
+   overwritten is read from the selection itself before every line is typed).
+2. A selection across paragraphs of a contenteditable editor is handled by the
+   IAccessible2 paragraph view: one logical coordinate system (paragraph texts
+   with one line-break unit between them), each line selected and verified
+   inside its own paragraph.
+3. Electron: in earlier runs Chromium 130 reported the page document, not the
+   editor, as focused right after a selection across paragraphs; CSL then
+   refused (nothing changed). Since 6c0f7b7 the shortcut's probe waits that
+   out (bounded); run 47198737639: 238/238 PASS.
+4. Firefox: the fixture's editor is focused by the page script; Gecko does not
+   announce that focus to UI Automation in a new window, so the harness clicks
+   into the editor first, as a user does. Run 47198737639 (6c0f7b7): 225 run,
+   13 blocked, 4 failed: in the multi-line and Smart Suggestions failures
+   Gecko's UI Automation focus was its read-only page document, not the
+   editor, so CSL refused; the textarea correction stopped in the
+   IAccessible2 replacement step (fail 84); the FA->EN layout check failed
+   once. Firefox is therefore PARTIAL, not supported.
+
+## Runs
+
+The final state, with the gate commit and the portable artifact, is recorded
+in `README.md` (Phase 06 gate) and `docs/editor-compatibility.md`.

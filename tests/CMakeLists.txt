@@ -52,6 +52,12 @@ if(WIN32)
     # Electron (CSL_ELECTRON = electron.exe), when installed: the browser cases in an Electron window.
     add_test(NAME electron COMMAND test_browser $<TARGET_FILE:LangSwitch> ${PROJECT_SOURCE_DIR}/tests/fixtures ${CMAKE_BINARY_DIR}/native-evidence electron)
     set_tests_properties(electron PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
+
+    # Real applications, installed unmodified (CSL_TELEGRAM = Telegram.exe of the official portable
+    # build, CSL_VSCODE = Code.exe of the official archive; Notepad from Windows): Telegram Desktop is
+    # signed in to a Telegram test-environment account by tests/fixtures/telegram_login.ps1.
+    add_test(NAME application COMMAND test_browser $<TARGET_FILE:LangSwitch> ${PROJECT_SOURCE_DIR}/tests/fixtures ${CMAKE_BINARY_DIR}/native-evidence application)
+    set_tests_properties(application PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200)
 endif()
 
 if(WIN32)

@@ -1241,14 +1241,22 @@ static void idle_with_browser(browser *b) {
     close_fixture(w);
 }
 
-static bool g_desktop, g_firefox_m, g_electron_m;
+static bool g_desktop, g_firefox_m, g_electron_m, g_realapp_m;
 static void write_matrix(void) {
     char path[MAX_PATH];
     FILE *f = NULL;
-    if (g_out) { snprintf(path, sizeof path, "%s\\%s-compatibility-matrix.md", g_out, g_desktop ? "desktop" : g_firefox_m ? "firefox" : g_electron_m ? "electron" : "browser"); f = fopen(path, "wb"); }
-    if (g_desktop) printf("\n  Desktop compatibility matrix (representative fixtures; real applications such as Telegram Desktop are NOT RUN here)\n");
+    if (g_out) { snprintf(path, sizeof path, "%s\\%s-compatibility-matrix.md", g_out, g_realapp_m ? "application" : g_desktop ? "desktop" : g_firefox_m ? "firefox" : g_electron_m ? "electron" : "browser"); f = fopen(path, "wb"); }
+    if (g_realapp_m) printf("\n  Application compatibility matrix (the real applications, installed unmodified on the CI runner)\n");
+    else if (g_desktop) printf("\n  Desktop compatibility matrix (representative fixtures; real applications such as Telegram Desktop are NOT RUN here)\n");
     else printf("\n  Browser compatibility matrix (local fixtures; real authenticated sites are NOT RUN here)\n");
-    if (f && g_desktop) {
+    if (f && g_realapp_m) {
+        fprintf(f, "# Application compatibility matrix (automated, real applications)\n\n");
+        fprintf(f, "The official, unmodified applications on the CI runner, driven with real keystrokes and the real LangSwitch.exe; "
+                   "the text is read back through the application's own Select All + Copy, independent of CSL. Telegram Desktop runs signed in to "
+                   "a Telegram test-environment account (no personal account; see tests/fixtures/telegram_login.ps1) in Saved Messages. "
+                   "A result here holds for the version and editor listed, not for other editors in the same application.\n\n");
+        fprintf(f, "| Application | Editor |");
+    } else if (f && g_desktop) {
         fprintf(f, "# Desktop compatibility matrix (automated, representative fixtures)\n\n");
         fprintf(f, "Real Qt 6 (PySide6), Windows Forms and WPF controls in their own processes on the CI runner (tests/fixtures/qt_editors.py, "
                    "tests/fixtures/dotnet_editors.ps1), the real LangSwitch.exe. A fixture result is a result for that toolkit's standard control, "
@@ -1259,6 +1267,8 @@ static void write_matrix(void) {
         fprintf(f, "Real browser processes on the CI runner (Chrome and Edge, or Firefox in its own pass), tests/fixtures/editors.html, the real LangSwitch.exe. "
                    "A fixture result is not a result for a real website (ChatGPT, Gmail, ...): those are NOT RUN here.\n\n");
         fprintf(f, "| Browser | Editor |");
+    }
+    if (f) {
         for (int c = 0; c < CAP_COUNT; c++) fprintf(f, " %s |", CAP_NAMES[c]);
         fprintf(f, " Note |\n|---|---|");
         for (int c = 0; c < CAP_COUNT; c++) fprintf(f, "---|");
@@ -1462,13 +1472,482 @@ static int desktop_main(void) {
     return TEST_SUMMARY();
 }
 
+/* ---------------------------------------------------------------------
+ * real applications (CTest `application`): Telegram Desktop, VS Code,
+ * Notepad, installed unmodified. The text is read back with the
+ * application's own Select All + Copy (CF_UNICODETEXT), never through CSL.
+ * The selection the harness makes with the arrow keys is checked the same
+ * way (Copy of the selection) before CSL is asked, so a case never runs on
+ * a selection the harness did not verify.
+ * --------------------------------------------------------------------- */
+
+typedef struct rapp {
+    const char *name, *kind;   /* "Telegram Desktop 7.5.0", "composer" */
+    HWND w;
+    bool code_ctx;             /* CSL's console/code-context rule applies: manual correction only, no suggestions */
+    bool multiline;            /* Shift+Enter makes a line break */
+} rapp;
+
+static void combo(WORD mod, WORD vk) { key(mod, false); press(vk); key(mod, true); pump(40); }
+static void repeat_key(WORD vk, int n, bool shift) {
+    if (shift) key(VK_SHIFT, false);
+    for (int i = 0; i < n; i++) { press(vk); pump(25); }
+    if (shift) key(VK_SHIFT, true);
+    pump(80);
+}
+
+/* Copy (Ctrl+C) of the current selection, or of everything with all = true. */
+static bool ra_copy(rapp *a, bool all, wchar_t *out, int cap) {
+    out[0] = 0;
+    if (!make_foreground(a->w)) return false;
+    DWORD seq = GetClipboardSequenceNumber();
+    if (all) combo(VK_CONTROL, 'A');
+    combo(VK_CONTROL, 'C');
+    double t0 = now_ms();
+    while (GetClipboardSequenceNumber() == seq && now_ms() - t0 < 1500) pump(20);
+    if (GetClipboardSequenceNumber() == seq) return true;     /* nothing selected: nothing copied */
+    bool ok = false;
+    for (int i = 0; i < 20 && !ok; i++) { ok = OpenClipboard(NULL) != 0; if (!ok) pump(25); }
+    if (!ok) return false;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t *src = h ? (const wchar_t *)GlobalLock(h) : NULL;
+    int n = 0;
+    if (src) {
+        for (const wchar_t *s = src; *s && n < cap - 1; s++) if (*s != L'\r') out[n++] = *s;
+        GlobalUnlock(h);
+    }
+    out[n] = 0;
+    CloseClipboard();
+    return src != NULL;
+}
+
+static void ra_print(const char *what, const wchar_t *v) {
+    printf("      %s: \"", what);
+    for (const wchar_t *s = v; *s; s++) {
+        if (*s == L'\n') printf("\\n");
+        else if (*s < 0x80) printf("%c", (char)*s);
+        else printf("\\u%04X", (unsigned)*s);
+    }
+    printf("\"\n");
+}
+
+static bool ra_text_is(rapp *a, const wchar_t *want, const char *what) {
+    wchar_t v[1024];
+    bool ok = ra_copy(a, true, v, 1024) && !wcscmp(v, want);
+    if (!ok) { ra_print(what, v); ra_print("expected", want); }
+    return ok;
+}
+
+/* empty editor, English layout, keyboard focus in the editor */
+static bool ra_clear(rapp *a) {
+    if (!make_foreground(a->w)) return false;
+    combo(VK_CONTROL, 'A');
+    press(VK_DELETE);
+    pump(200);
+    ls_kb_request(a->w, g_en);
+    wait_layout(browser_thread(a->w), g_en, 1500);
+    wchar_t v[64];
+    return ra_copy(a, true, v, 64) && v[0] == 0;
+}
+
+/* Selects `len` characters that end `back` characters before the end of the
+ * single-line text, and checks with Copy that exactly `want` is selected.
+ * Arrow keys move visually in a right-to-left paragraph, so the other
+ * direction is tried when the first selects the wrong text. */
+static bool ra_select_tail(rapp *a, int back, int len, const wchar_t *want) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+        WORD toward_start = attempt == 0 ? VK_LEFT : VK_RIGHT;
+        press(VK_END);
+        pump(60);
+        repeat_key(toward_start, back, false);
+        repeat_key(toward_start, len, true);
+        wchar_t v[256];
+        if (ra_copy(a, false, v, 256) && !wcscmp(v, want)) {
+            if (attempt) printf("      (selection made with the arrows reversed: right-to-left paragraph)\n");
+            return true;
+        }
+        ra_print(attempt == 0 ? "selection (Left arrows)" : "selection (Right arrows)", v);
+    }
+    return false;
+}
+
+static void ra_screen(rapp *a, const char *name) {
+    RECT wr;
+    if (GetWindowRect(a->w, &wr)) save_screen(name, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top);
+}
+
+/* the keystroke reaches the editor and Copy reads it back */
+static bool ra_reachable(rapp *a) {
+    row *r = row_of(a->name, a->kind);
+    bool clear = ra_clear(a);
+    type_text(L"probe");
+    pump(300);
+    bool ok = clear && ra_text_is(a, L"probe", "editor text");
+    printf("    %-24s %-9s editor reachable (typed text read back by Copy): %s\n", a->name, a->kind, ok ? "yes" : "NO");
+    CHECK(ok);
+    if (!ok) { snprintf(r->note, sizeof r->note, "the editor did not take the typed text (harness could not reach it)"); ra_screen(a, "app-unreachable"); }
+    return ok;
+}
+
+static void ra_manual(rapp *a, const char *shot) {
+    row *r = row_of(a->name, a->kind);
+    wchar_t want[256], undone[256];
+    swprintf(want, 256, L"hello %sX world", FA_SALAM_MAN);
+    swprintf(undone, 256, L"hello sghl lkX world");
+    bool sel = ra_clear(a);
+    type_text(L"hello sghl lk world");
+    pump(200);
+    sel = sel && ra_select_tail(a, 6, 7, L"sghl lk");
+    CHECK(sel);
+    if (!sel) { mark(r, CAP_MANUAL, false); blocked(4, "selection"); return; }
+    send_hotkey(VK_SPACE);
+    bool layout = wait_layout(browser_thread(a->w), g_fa, 3000);
+    pump(1500);                               /* the correction lands; the caret is not touched by the harness */
+    if (shot) ra_screen(a, shot);
+    type_text(L"X");
+    pump(400);
+    bool ok = ra_text_is(a, want, "after correction + X");
+    printf("    %-24s %-9s manual EN->FA: %s, layout %s\n", a->name, a->kind, ok ? "corrected, typing continues after it" : "NOT as expected", layout ? "Persian" : "NOT switched");
+    CHECK(ok);
+    CHECK(layout);
+    mark(r, CAP_MANUAL, ok); mark(r, CAP_REPLACE, ok); mark(r, CAP_SURROUND, ok); mark(r, CAP_CARET, ok); mark(r, CAP_LAYOUT, layout);
+    if (!ok) { diagnose(); blocked(2, "manual correction"); return; }
+    /* back to where the caret was (after X), then Instant Undo */
+    press(VK_END); pump(40);
+    repeat_key(VK_LEFT, 6, false);
+    pump(300);
+    send_hotkey(VK_BACK);
+    bool back = wait_layout(browser_thread(a->w), g_en, 3000);
+    pump(1200);
+    bool undo = ra_text_is(a, undone, "after undo");
+    printf("    %-24s %-9s undo: %s, layout %s\n", a->name, a->kind, undo ? "restored" : "NOT restored", back ? "English" : "NOT restored");
+    CHECK(undo);
+    CHECK(back);
+    mark(r, CAP_UNDO, undo && back);
+    mark(r, CAP_FOCUS, GetForegroundWindow() == a->w);
+}
+
+static void ra_fa_en(rapp *a) {
+    row *r = row_of(a->name, a->kind);
+    bool sel = ra_clear(a);
+    ls_kb_request(a->w, g_fa);
+    wait_layout(browser_thread(a->w), g_fa, 1500);
+    type_text(L"\u0633\u0644\u0627\u0645 API \u0627\u062B\u0645\u0645\u062E \u0635\u062E\u0642\u0645\u06CC");
+    pump(200);
+    sel = sel && ra_select_tail(a, 0, 11, L"\u0627\u062B\u0645\u0645\u062E \u0635\u062E\u0642\u0645\u06CC");
+    CHECK(sel);
+    if (!sel) { mark(r, CAP_MANUAL_FA_EN, false); blocked(2, "selection"); return; }
+    send_hotkey(VK_SPACE);
+    bool layout = wait_layout(browser_thread(a->w), g_en, 3000);
+    pump(1500);
+    type_text(L"X");
+    pump(400);
+    /* the selection ends the line: the trailing-space policy adds one space */
+    bool ok = ra_text_is(a, L"\u0633\u0644\u0627\u0645 API hello world X", "after FA->EN + X");
+    printf("    %-24s %-9s manual FA->EN (mixed): %s, layout %s\n", a->name, a->kind, ok ? "corrected, typing continues" : "NOT as expected", layout ? "English" : "NOT switched");
+    CHECK(ok);
+    CHECK(layout);
+    mark(r, CAP_MANUAL_FA_EN, ok && layout);
+    mark(r, CAP_CARET, ok);
+    if (!ok) diagnose();
+}
+
+static void ra_multiline(rapp *a) {
+    row *r = row_of(a->name, a->kind);
+    bool sel = ra_clear(a);
+    static const wchar_t *const lines[] = { L"keep", L"sghl lk", L"nhvl thvsd", L"end" };
+    for (int i = 0; i < 4; i++) {
+        if (i) { key(VK_SHIFT, false); press(VK_RETURN); key(VK_SHIFT, true); pump(150); }
+        type_text(lines[i]);
+    }
+    pump(200);
+    /* lines 2 and 3: Ctrl+Home, Down, then Shift+End, Shift+Down, Shift+End */
+    combo(VK_CONTROL, VK_HOME);
+    press(VK_DOWN); pump(60);
+    press(VK_HOME); pump(60);
+    key(VK_SHIFT, false); press(VK_DOWN); pump(40); press(VK_END); key(VK_SHIFT, true);
+    pump(150);
+    wchar_t v[256];
+    sel = sel && ra_copy(a, false, v, 256) && !wcscmp(v, L"sghl lk\nnhvl thvsd");
+    if (!sel) ra_print("selection", v);
+    CHECK(sel);
+    if (!sel) { mark(r, CAP_MULTILINE, false); blocked(2, "selection"); return; }
+    send_hotkey(VK_SPACE);
+    pump(2500);
+    bool ok = ra_text_is(a, L"keep\n\u0633\u0644\u0627\u0645 \u0645\u0646\n\u062F\u0627\u0631\u0645 \u0641\u0627\u0631\u0633\u06CC\nend", "after multi-line");
+    printf("    %-24s %-9s manual multi-line: %s\n", a->name, a->kind, ok ? "corrected, line breaks kept, nothing sent" : "NOT as expected");
+    CHECK(ok);
+    wchar_t all[256];
+    bool kept = ra_copy(a, true, all, 256) && all[0] != 0;      /* still in the editor: nothing was sent */
+    CHECK(kept);
+    mark(r, CAP_MULTILINE, ok);
+    mark(r, CAP_NO_SUBMIT, kept);
+    if (!ok) diagnose();
+}
+
+static void ra_smart(rapp *a, const char *shot) {
+    row *r = row_of(a->name, a->kind);
+    bool clear = ra_clear(a);
+    CHECK(clear);
+    if (!clear) { blocked(a->code_ctx ? 2 : 4, "empty editor"); return; }
+    pump(500);
+    const wchar_t *typed = L"sghl lk nhvl thvsd ld k,dsl ";
+    type_text(typed);
+    bool shown = false;
+    double t0 = now_ms();
+    while (now_ms() - t0 < 3500 && !(shown = suggestion_shown())) pump(20);
+    if (a->code_ctx) {
+        /* code context: CSL offers no suggestion and leaves the text as typed */
+        pump(1000);
+        bool untouched = ra_text_is(a, typed, "text");
+        printf("    %-24s %-9s smart: suggestion %s (code context: none expected), text %s\n", a->name, a->kind,
+               shown ? "SHOWN" : "not shown", untouched ? "untouched" : "CHANGED");
+        CHECK(!shown);
+        CHECK(untouched);
+        r->r[CAP_SMART] = R_UNSUP;
+        snprintf(r->note, sizeof r->note, "code context: manual correction only, no suggestions (by design)");
+        return;
+    }
+    printf("    %-24s %-9s smart: suggestion %s\n", a->name, a->kind, shown ? "shown" : "NOT shown");
+    CHECK(shown);
+    mark(r, CAP_SMART, shown);
+    if (!shown) { diagnose(); bool untouched = ra_text_is(a, typed, "text"); CHECK(untouched); blocked(2, "suggestion shown"); return; }
+    pump(300);
+    if (shot) ra_screen(a, shot);
+    RECT box;
+    island_box(&box);
+    click_at(box.right - 34, box.bottom - 26);                 /* Apply */
+    bool layout = wait_layout(browser_thread(a->w), g_fa, 3000);
+    pump(1500);
+    if (!make_foreground(a->w)) printf("      the application lost the foreground after Apply\n");
+    type_text(L"X");
+    pump(400);
+    wchar_t want[256];
+    swprintf(want, 256, L"%sX", FA_PHRASE);
+    bool ok = ra_text_is(a, want, "after Apply + X");
+    printf("    %-24s %-9s smart: %s, layout %s\n", a->name, a->kind, ok ? "applied, typing continues" : "NOT as expected", layout ? "Persian" : "NOT switched");
+    CHECK(ok);
+    CHECK(layout);
+    mark(r, CAP_AGGREGATED, ok); mark(r, CAP_ACCEPT, ok); mark(r, CAP_CARET, ok); mark(r, CAP_LAYOUT, layout);
+    if (!ok) { diagnose(); blocked(1, "Apply"); return; }
+    press(VK_END);
+    pump(300);
+    send_hotkey(VK_BACK);
+    wait_layout(browser_thread(a->w), g_en, 3000);
+    pump(1200);
+    bool undo = ra_text_is(a, L"sghl lk nhvl thvsd ld k,dsl X", "after undo");
+    printf("    %-24s %-9s smart undo: %s\n", a->name, a->kind, undo ? "restored" : "NOT restored");
+    CHECK(undo);
+    mark(r, CAP_UNDO, undo);
+}
+
+static void ra_run(rapp *a, const char *shot_prefix) {
+    printf("\n  == %s (%s) ==\n", a->name, a->kind);
+    /* planned: manual 5, FA->EN 3, multi-line 3, smart 5 (code context: 3) */
+    if (!ra_reachable(a)) {
+        blocked(5 + 3 + (a->multiline ? 3 : 0) + (a->code_ctx ? 3 : 5), "editor reachable");
+        row_of(a->name, a->kind)->r[CAP_MANUAL] = R_FAIL;
+        diagnose();
+        return;
+    }
+    char s1[64], s2[64];
+    snprintf(s1, sizeof s1, "%s-manual", shot_prefix);
+    snprintf(s2, sizeof s2, "%s-suggestion", shot_prefix);
+    ra_manual(a, s1);
+    ra_fa_en(a);
+    if (a->multiline) ra_multiline(a);
+    ra_smart(a, a->code_ctx ? NULL : s2);
+    ra_clear(a);
+    type_text(L"probe");
+    pump(300);
+    printf("    the editor as CSL's probe sees it:\n");
+    diagnose();
+    ra_clear(a);
+}
+
+static HWND top_of(DWORD pid, double timeout) {
+    double t0 = now_ms();
+    HWND best = NULL;
+    while (!best && now_ms() - t0 < timeout) {
+        long area = 0;
+        for (HWND w = GetTopWindow(NULL); w; w = GetWindow(w, GW_HWNDNEXT)) {
+            DWORD p = 0;
+            GetWindowThreadProcessId(w, &p);
+            RECT rc;
+            if (p == pid && IsWindowVisible(w) && GetWindowRect(w, &rc)) {
+                long ar = (long)(rc.right - rc.left) * (rc.bottom - rc.top);
+                if (ar > area) { area = ar; best = w; }
+            }
+        }
+        if (!best) pump(250);
+    }
+    return best;
+}
+
+static bool launch(const wchar_t *exe, wchar_t *cmd, PROCESS_INFORMATION *pi) {
+    STARTUPINFOW si = { sizeof si };
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, pi)) return false;
+    CloseHandle(pi->hThread);
+    return true;
+}
+
+static void kill_tree_name(const wchar_t *image) {
+    wchar_t sys[MAX_PATH], exe[MAX_PATH], cmd[MAX_PATH + 96];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    swprintf(exe, MAX_PATH, L"%s\\taskkill.exe", sys);
+    swprintf(cmd, MAX_PATH + 96, L"\"%s\" /F /T /IM %s", exe, image);
+    run_wait(exe, cmd, 15000);
+}
+
+static void print_file(const wchar_t *path) {
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return;
+    char line[1024];
+    while (fgets(line, sizeof line, f)) printf("      | %s", line);
+    fclose(f);
+}
+
+static int realapp_main(void) {
+    wchar_t tmp[MAX_PATH], outw[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    MultiByteToWideChar(CP_UTF8, 0, g_out, -1, outw, MAX_PATH);
+    CreateDirectoryW(outw, NULL);
+
+    /* Telegram Desktop: signed in to a test-environment account before CSL starts */
+    wchar_t tg[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"CSL_TELEGRAM", tg, MAX_PATH);
+    bool tg_found = n > 0 && n < MAX_PATH && GetFileAttributesW(tg) != INVALID_FILE_ATTRIBUTES;
+    HWND tg_w = NULL;
+    char tg_why[400] = "Telegram Desktop is not installed (CSL_TELEGRAM)";
+    printf("Telegram Desktop: %ls\n", tg_found ? tg : L"(CSL_TELEGRAM not set)");
+    if (tg_found) {
+        wchar_t sys[MAX_PATH], ps[MAX_PATH], status[MAX_PATH], work[MAX_PATH];
+        static wchar_t cmd[4 * MAX_PATH + 256];
+        GetSystemDirectoryW(sys, MAX_PATH);
+        swprintf(ps, MAX_PATH, L"%s\\WindowsPowerShell\\v1.0\\powershell.exe", sys);
+        swprintf(status, MAX_PATH, L"%scsl-telegram-status.txt", tmp);
+        swprintf(work, MAX_PATH, L"%scsl-telegram-data", tmp);
+        DeleteFileW(status);
+        swprintf(cmd, 4 * MAX_PATH + 256, L"\"%s\" -NoProfile -ExecutionPolicy Bypass -STA -File \"%s\\telegram_login.ps1\" \"%s\" \"%s\" \"%s\" \"%s\"",
+                 ps, g_fixdir, tg, work, outw, status);
+        STARTUPINFOW si = { sizeof si };
+        PROCESS_INFORMATION pi;
+        if (CreateProcessW(ps, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            if (WaitForSingleObject(pi.hProcess, 300000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hProcess);
+        }
+        char line[512] = "";
+        FILE *f = _wfopen(status, L"rb");
+        if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); }
+        unsigned long pid = 0;
+        long long hw = 0;
+        if (sscanf(line, "READY %lu %lld", &pid, &hw) == 2 && pid != 0 && IsWindow((HWND)(INT_PTR)hw)) tg_w = (HWND)(INT_PTR)hw;
+        else snprintf(tg_why, sizeof tg_why, "Telegram Desktop: %s", line[0] ? line : "the sign-in script gave no status");
+        wchar_t lg[MAX_PATH];
+        swprintf(lg, MAX_PATH, L"%s\\telegram-login.log", outw);
+        printf("  Telegram sign-in log:\n");
+        print_file(lg);
+    }
+
+    if (!csl_start()) { fprintf(stderr, "LangSwitch.exe did not start\n"); csl_stop(); return 1; }
+    printf("LangSwitch.exe started (Smart Suggestions on)\n");
+    pump(800);
+
+    if (tg_w) {
+        rapp a = { "Telegram Desktop", "composer", NULL, false, true };
+        a.w = tg_w;
+        ra_run(&a, "app-telegram");
+    } else {
+        printf("\n  == Telegram Desktop: NOT RUN (%s) ==\n", tg_why);
+        NOT_RUN(tg_why);
+        row *r = row_of("Telegram Desktop", "composer");
+        r->r[CAP_MANUAL] = R_NOTRUN;
+        snprintf(r->note, sizeof r->note, "%.150s", tg_why);
+    }
+    if (tg_found) kill_tree_name(L"Telegram.exe");
+
+    /* VS Code: an untitled-like plain text file in the editor (code context) */
+    wchar_t code[MAX_PATH];
+    n = GetEnvironmentVariableW(L"CSL_VSCODE", code, MAX_PATH);
+    bool code_found = n > 0 && n < MAX_PATH && GetFileAttributesW(code) != INVALID_FILE_ATTRIBUTES;
+    printf("\nVS Code: %ls\n", code_found ? code : L"(CSL_VSCODE not set)");
+    if (code_found) {
+        wchar_t data[MAX_PATH], ext[MAX_PATH], dir[MAX_PATH], file[MAX_PATH], set[MAX_PATH];
+        static wchar_t cmd[6 * MAX_PATH];
+        swprintf(data, MAX_PATH, L"%scsl-vscode-data", tmp);
+        swprintf(ext, MAX_PATH, L"%scsl-vscode-ext", tmp);
+        swprintf(dir, MAX_PATH, L"%scsl-vscode-files", tmp);
+        CreateDirectoryW(data, NULL); CreateDirectoryW(ext, NULL); CreateDirectoryW(dir, NULL);
+        swprintf(set, MAX_PATH, L"%s\\User", data);
+        CreateDirectoryW(set, NULL);
+        wcscat(set, L"\\settings.json");
+        FILE *f = _wfopen(set, L"wb");
+        if (f) {
+            /* no completion popups or auto-closing that would add text of their own */
+            fputs("{\"editor.quickSuggestions\":{\"other\":\"off\",\"comments\":\"off\",\"strings\":\"off\"},\"editor.wordBasedSuggestions\":\"off\","
+                  "\"editor.suggestOnTriggerCharacters\":false,\"editor.acceptSuggestionOnEnter\":\"off\",\"editor.autoClosingBrackets\":\"never\","
+                  "\"editor.autoClosingQuotes\":\"never\",\"workbench.startupEditor\":\"none\",\"telemetry.telemetryLevel\":\"off\","
+                  "\"update.mode\":\"none\",\"security.workspace.trust.enabled\":false,\"workbench.tips.enabled\":false,"
+                  "\"editor.unicodeHighlight.ambiguousCharacters\":false,\"editor.unicodeHighlight.invisibleCharacters\":false}", f);
+            fclose(f);
+        }
+        swprintf(file, MAX_PATH, L"%s\\note.txt", dir);
+        f = _wfopen(file, L"wb");
+        if (f) fclose(f);
+        swprintf(cmd, 6 * MAX_PATH, L"\"%s\" --user-data-dir \"%s\" --extensions-dir \"%s\" --disable-extensions --skip-release-notes "
+                 L"--skip-welcome --disable-workspace-trust --new-window \"%s\"", code, data, ext, file);
+        PROCESS_INFORMATION pi;
+        HWND w = NULL;
+        if (launch(code, cmd, &pi)) {
+            pump(12000);
+            w = top_of(pi.dwProcessId, 30000);
+            CloseHandle(pi.hProcess);
+        }
+        if (w) {
+            make_foreground(w);
+            pump(1000);
+            rapp a = { "VS Code 1.106.3", "editor", NULL, true, true };
+            a.w = w;
+            ra_run(&a, "app-vscode");
+        } else { printf("  VS Code showed no window\n"); CHECK(w != NULL); }
+        kill_tree_name(L"Code.exe");
+    } else { NOT_RUN("VS Code is not installed (CSL_VSCODE)"); row_of("VS Code", "editor")->r[CAP_MANUAL] = R_NOTRUN; }
+
+    /* Notepad (Windows Server 2022: the classic Win32 Edit control) */
+    {
+        wchar_t win[MAX_PATH], np[MAX_PATH];
+        static wchar_t cmd[MAX_PATH + 8];
+        GetWindowsDirectoryW(win, MAX_PATH);
+        swprintf(np, MAX_PATH, L"%s\\notepad.exe", win);
+        swprintf(cmd, MAX_PATH + 8, L"\"%s\"", np);
+        PROCESS_INFORMATION pi;
+        HWND w = NULL;
+        if (GetFileAttributesW(np) != INVALID_FILE_ATTRIBUTES && launch(np, cmd, &pi)) {
+            w = top_of(pi.dwProcessId, 15000);
+            pump(800);
+            if (w) { rapp a = { "Notepad", "Edit", NULL, false, true }; a.w = w; ra_run(&a, "app-notepad"); }
+            else { printf("  Notepad showed no window\n"); CHECK(w != NULL); }
+            TerminateProcess(pi.hProcess, 0);
+            CloseHandle(pi.hProcess);
+        } else { NOT_RUN("Notepad is not available"); row_of("Notepad", "Edit")->r[CAP_MANUAL] = R_NOTRUN; }
+    }
+
+    write_matrix();
+    csl_stop();
+    printf("\n%d not run\n", g_not_run);
+    printf("check accounting: %d run + %d blocked = %d planned\n", ls_t_run, g_blocked, ls_t_run + g_blocked);
+    return TEST_SUMMARY();
+}
+
 int wmain(int argc, wchar_t **argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     static char out[MAX_PATH];
-    if (argc < 4) { fprintf(stderr, "usage: test_browser <LangSwitch.exe> <fixtures dir> <evidence dir> [desktop]\n"); return 2; }
+    if (argc < 4) { fprintf(stderr, "usage: test_browser <LangSwitch.exe> <fixtures dir> <evidence dir> [desktop|firefox|electron|application]\n"); return 2; }
     g_desktop = argc > 4 && !wcscmp(argv[4], L"desktop");
     g_firefox = g_firefox_m = argc > 4 && !wcscmp(argv[4], L"firefox");
     g_electron = g_electron_m = argc > 4 && !wcscmp(argv[4], L"electron");
+    g_realapp_m = argc > 4 && !wcscmp(argv[4], L"application");
     g_app = argv[1];
     g_fixdir = argv[2];
     WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, out, MAX_PATH, NULL, NULL);
@@ -1477,6 +1956,7 @@ int wmain(int argc, wchar_t **argv) {
     g_fa = LoadKeyboardLayoutW(L"00000429", KLF_NOTELLSHELL);
     if (!g_en || !g_fa) { fprintf(stderr, "cannot load the test keyboard layouts\n"); return 77; }
 
+    if (g_realapp_m) return realapp_main();
     if (g_desktop) return desktop_main();
     if (g_firefox) return firefox_main();
     if (g_electron) return electron_main();

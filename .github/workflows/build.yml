@@ -51,6 +51,34 @@ jobs:
           $exe = Join-Path $d "node_modules/electron/dist/electron.exe"
           if (Test-Path $exe) { "CSL_ELECTRON=$exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV; "Electron: $exe" } else { "Electron was not installed" }
 
+      - name: Real applications (application test only; official builds, pinned)
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "apps"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          # Telegram Desktop, official portable build (telegram.org/dl/desktop/win64_portable)
+          try {
+            $z = Join-Path $d "telegram.zip"
+            Invoke-WebRequest -UseBasicParsing -Uri "https://td.telegram.org/win-x64/td-portable-win-x64-7.5.0.zip" -OutFile $z
+            "Telegram zip SHA256: $((Get-FileHash -Algorithm SHA256 $z).Hash.ToLower())"
+            Expand-Archive -Force $z (Join-Path $d "tg")
+            $exe = Join-Path $d "tg/Telegram/Telegram.exe"
+            $sig = Get-AuthenticodeSignature $exe
+            "Telegram.exe $((Get-Item $exe).VersionInfo.ProductVersion), signature $($sig.Status): $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -eq 'Valid') { "CSL_TELEGRAM=$exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+          } catch { "Telegram Desktop was not installed: $_" }
+          # VS Code, official archive
+          try {
+            $z = Join-Path $d "vscode.zip"
+            Invoke-WebRequest -UseBasicParsing -Uri "https://update.code.visualstudio.com/1.106.3/win32-x64-archive/stable" -OutFile $z
+            "VS Code zip SHA256: $((Get-FileHash -Algorithm SHA256 $z).Hash.ToLower())"
+            Expand-Archive -Force $z (Join-Path $d "vscode")
+            $exe = Join-Path $d "vscode/Code.exe"
+            $sig = Get-AuthenticodeSignature $exe
+            "Code.exe $((Get-Item $exe).VersionInfo.ProductVersion), signature $($sig.Status): $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -eq 'Valid') { "CSL_VSCODE=$exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+          } catch { "VS Code was not installed: $_" }
+
       - name: Run tests
         shell: pwsh
         run: |
