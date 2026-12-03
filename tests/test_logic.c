@@ -919,10 +919,14 @@ TEST(text_clusters_match_user_perceived_characters) {
     CHECK(ls_u16_cluster_count(ascii, 3) == 3);
     static const uint16_t crlf[] = { 'a', '\r', '\n', 'b', '\n', '\n' };
     CHECK(ls_u16_cluster_count(crlf, 6) == 5);                  /* CR LF is one, two LFs are two */
-    /* می‌نویسم: the zero-width non-joiner belongs to the letter before it */
+    /* می‌نویسم: the zero-width non-joiner is a character of its own, as
+     * Chromium's UI Automation provider moves over it (browser suite evidence) */
     static const uint16_t fa[] = { 0x0645, 0x06CC, 0x200C, 0x0646, 0x0648, 0x06CC, 0x0633, 0x0645 };
-    CHECK(ls_u16_cluster_count(fa, 8) == 7);
-    CHECK(ls_u16_cluster_next(fa, 8, 1) == 3);
+    CHECK(ls_u16_cluster_count(fa, 8) == 8);
+    CHECK(ls_u16_cluster_next(fa, 8, 1) == 2);
+    CHECK(ls_u16_cluster_next(fa, 8, 2) == 3);
+    static const uint16_t zwnj_mark[] = { 0x0628, 0x064E, 0x200C, 0x0647 };   /* a mark still joins; the ZWNJ does not */
+    CHECK(ls_u16_cluster_count(zwnj_mark, 4) == 3);
     static const uint16_t mark[] = { 'e', 0x0301, 0x0628, 0x064E, ' ' };
     CHECK(ls_u16_cluster_count(mark, 5) == 3);
     static const uint16_t emoji[] = { 0xD83D, 0xDE00, 'x' };      /* U+1F600 then x */

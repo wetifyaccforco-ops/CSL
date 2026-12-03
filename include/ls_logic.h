@@ -147,11 +147,12 @@ bool ls_in_island_shape(ls_rectf r, float radius, float x, float y);
 
 /* ---- text positions in UI Automation editors ----
  * UI Automation text ranges move by "characters", which providers such as
- * Chromium count as user-perceived characters (grapheme clusters): a Persian
- * letter with its zero-width non-joiner, a letter with a combining mark, a
+ * Chromium count as user-perceived characters (grapheme clusters): a letter
+ * with a combining mark, a
  * surrogate pair or an emoji sequence is one. These estimate the same
  * boundaries for UTF-16 text; every use is verified against the editor's own
- * text, so a disagreement fails closed. */
+ * text, so a disagreement fails closed. A zero-width non-joiner is its own
+ * character, as Chromium's provider counts it. */
 /* Index just past the cluster that starts at i (i < n). */
 int ls_u16_cluster_next(const uint16_t *s, int n, int i);
 /* Number of clusters in s[0, n). */

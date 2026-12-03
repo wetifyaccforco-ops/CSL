@@ -190,13 +190,17 @@ static uint32_t ls__cp_at(const uint16_t *s, int n, int i, int *units) {
 }
 
 /* Grapheme_Cluster_Break=Extend (the marks and joiners that occur in English
- * and Persian text, emoji modifiers and variation selectors) */
+ * and Persian text, emoji modifiers and variation selectors). The zero-width
+ * non-joiner is the exception: Chromium's UI Automation provider moves over it
+ * as a character of its own (CI evidence: after typing a Persian phrase with
+ * one ZWNJ the provider reports the caret one character past the grapheme
+ * count), so it stands alone here to keep positions in the provider's units. */
 static bool ls__extend(uint32_t c) {
     return (c >= 0x0300 && c <= 0x036F) || (c >= 0x0483 && c <= 0x0489) || (c >= 0x0591 && c <= 0x05BD) || c == 0x05BF ||
            c == 0x05C1 || c == 0x05C2 || c == 0x05C4 || c == 0x05C5 || c == 0x05C7 || (c >= 0x0610 && c <= 0x061A) ||
            (c >= 0x064B && c <= 0x065F) || c == 0x0670 || (c >= 0x06D6 && c <= 0x06DC) || (c >= 0x06DF && c <= 0x06E4) ||
            c == 0x06E7 || c == 0x06E8 || (c >= 0x06EA && c <= 0x06ED) || (c >= 0x08D3 && c <= 0x08FF && c != 0x08E2) ||
-           c == 0x200C || c == 0x200D || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE00 && c <= 0xFE0F) ||
+           c == 0x200D || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE00 && c <= 0xFE0F) ||
            (c >= 0xFE20 && c <= 0xFE2F) || (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0xE0020 && c <= 0xE007F) ||
            (c >= 0xE0100 && c <= 0xE01EF);
 }
