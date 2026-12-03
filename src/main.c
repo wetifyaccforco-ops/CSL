@@ -660,6 +660,9 @@ static void ls__smart_tick(void) {
     if (g.notice.kind == LS_NOTICE_SUGGESTION && !g.fix.smart) return;   /* a manual preview waits for the user */
     ls_kb_target t = ls_kb_query();
     if (!t.valid || t.process == g.pid) return;
+    /* Suggestions only has no window and polls no layouts: the target layout
+     * of a suggestion still has to come from the current list */
+    if (!g.poll_on) ls__refresh_layouts();
     static ls_fix f;
     ls_fix_smart(&f, &g.prefs, &g.layouts, t.hkl);
     if (f.state == LS_FIX_PREVIEW && !ls__dismissed(f.fingerprint)) {
