@@ -172,14 +172,20 @@ function WaitText($pattern, $sec, [switch]$Not) {
     return $false
 }
 
-# QR screen -> phone number screen: its "Log in using phone number" link
-if (-not (WaitText 'Your Phone Number' 2)) {
+# whichever sign-in screen is showing (Start Messaging, QR code) -> phone number
+# screen; leaving Settings may return to the start screen
+function Clip($t) { $t = ($t -replace '\s+', ' '); $t.Substring(0, [Math]::Min(400, $t.Length)) }
+for ($hop = 0; $hop -lt 5 -and -not (WaitText 'Your Phone Number' 1); $hop++) {
     $link = Find '^Log in using phone number$' $null
-    if ($link) { Log ('phone login link: ' + (Describe $link)); Invoke-El $link } else { Log 'phone login link not found; pressing Enter'; Keys '{ENTER}' }
+    $start = Find '^Start Messaging$' 'Button'
+    if ($link) { Log 'QR screen: Log in using phone number'; Invoke-El $link }
+    elseif ($start) { Log 'start screen: Start Messaging'; Invoke-El $start }
+    else { Log 'no sign-in link found; pressing Enter'; Keys '{ENTER}' }
+    WaitText 'Your Phone Number|Log in using phone number' 4 | Out-Null
 }
-if (-not (WaitText 'Your Phone Number' 10)) {
+if (-not (WaitText 'Your Phone Number' 6)) {
     Step '6-phone'
-    Finish ("BLOCKED the phone number screen was not reached (window names: {0})" -f (((Text) -join ' | ') -replace '\s+', ' ').Substring(0, [Math]::Min(400, ((Text) -join ' | ').Length)))
+    Finish ("BLOCKED the phone number screen was not reached (window names: {0})" -f (Clip ((Text) -join ' | ')))
 }
 Step '6-phone'
 
@@ -220,13 +226,13 @@ while (-not $ready -and $tries -lt 3) {
     if (-not (WaitText 'Your Phone Number' 12 -Not)) {
         Step "8-code-$tries"
         $names = ((Text) -join ' | ')
-        if ($names -match 'FLOOD|too many|Too many') { Finish "BLOCKED Telegram's test environment refused the sign-in (rate limit): $($names.Substring(0, [Math]::Min(300, $names.Length)))" }
-        $why = "Telegram stayed on the phone number screen after Next (window names: $($names.Substring(0, [Math]::Min(300, $names.Length))))"
+        if ($names -match 'FLOOD|too many|Too many') { Finish "BLOCKED Telegram's test environment refused the sign-in (rate limit): $(Clip $names)" }
+        $why = "Telegram stayed on the phone number screen after Next (window names: $(Clip $names))"
         continue
     }
     Step "8-code-$tries"
     $names = ((Text) -join ' | ')
-    if ($names -match 'FLOOD|too many|Too many') { Finish "BLOCKED Telegram's test environment refused the sign-in (rate limit): $($names.Substring(0, [Math]::Min(300, $names.Length)))" }
+    if ($names -match 'FLOOD|too many|Too many') { Finish "BLOCKED Telegram's test environment refused the sign-in (rate limit): $(Clip $names)" }
     Keys ("$dc" * 5)
     Start-Sleep -Seconds 5
     Step "9-after-code-$tries"
@@ -253,7 +259,7 @@ while (-not $ready -and $tries -lt 3) {
     }
     # signed in once the sign-in screens are gone
     if (WaitText 'Your Phone Number|Enter code|Check your Telegram|Your Info|Cloud password' 15 -Not) { $ready = $true }
-    else { $why = "the sign-in screens did not close (window names: $((((Text) -join ' | ')).Substring(0, [Math]::Min(300, ((Text) -join ' | ').Length))))" }
+    else { $why = "the sign-in screens did not close (window names: $(Clip ((Text) -join ' | ')))" }
 }
 if (-not $ready) { Step '11-not-signed-in'; Finish "BLOCKED not signed in to the test account after $tries tries: $why" }
 Start-Sleep -Seconds 4
@@ -270,6 +276,6 @@ $desc = if ($f) { Describe $f } else { '(none)' }
 Log "focused element in Saved Messages: $desc"
 $names = (Text) -join ' | '
 if ($names -notmatch 'Saved Messages|Write a message|Message') {
-    Finish ("BLOCKED the Saved Messages composer was not reached (window names: {0})" -f $names.Substring(0, [Math]::Min(400, $names.Length)))
+    Finish ("BLOCKED the Saved Messages composer was not reached (window names: {0})" -f (Clip $names))
 }
 Finish ("READY {0} {1}" -f $p.Id, $script:hwnd.ToInt64())
