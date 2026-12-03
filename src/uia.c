@@ -582,16 +582,18 @@ static bool ls__modifiers_down(void) {
 static bool ls__type(const wchar_t *t, int n) {
     static INPUT in[2 * LS_SEL_MAX];
     if (n <= 0 || n > LS_SEL_MAX) return false;
-    memset(in, 0, sizeof(INPUT) * (size_t)(2 * n));
+    memset(in, 0, sizeof in);
     for (int i = 0; i < n; i++) {
         in[2 * i].type = in[2 * i + 1].type = INPUT_KEYBOARD;
         in[2 * i].ki.wScan = in[2 * i + 1].ki.wScan = t[i];
         in[2 * i].ki.dwFlags = KEYEVENTF_UNICODE;
         in[2 * i + 1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
     }
-    UINT sent = SendInput((UINT)(2 * n), in, sizeof(INPUT));
-    SecureZeroMemory(in, sizeof(INPUT) * (size_t)(2 * n));
-    return sent == (UINT)(2 * n);
+    UINT count = (UINT)(2 * n);
+    if (count > (UINT)(sizeof in / sizeof in[0])) return false;
+    UINT sent = SendInput(count, in, sizeof(INPUT));
+    SecureZeroMemory(in, sizeof in);
+    return sent == count;
 }
 
 /* Splits text into line segments: seg[i] = [s, e) and the break after it. */
