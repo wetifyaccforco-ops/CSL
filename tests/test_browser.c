@@ -1918,7 +1918,7 @@ static int realapp_main(void) {
     {
         wchar_t win[MAX_PATH], np[MAX_PATH];
         static wchar_t cmd[MAX_PATH + 8];
-        GetWindowsDirectoryW(win, MAX_PATH);
+        if (!GetWindowsDirectoryW(win, MAX_PATH)) wcscpy(win, L"C:\\Windows");
         swprintf(np, MAX_PATH, L"%s\\notepad.exe", win);
         swprintf(cmd, MAX_PATH + 8, L"\"%s\"", np);
         PROCESS_INFORMATION pi;
