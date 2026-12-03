@@ -230,7 +230,13 @@ static void ls__close(ls__ctx *x) {
  * still not a password field. */
 static bool ls__open(const ls_editor *e, ls__ctx *x) {
     memset(x, 0, sizeof *x);
-    if (!W.uia || e->kind != LS_EDITOR_UIA || e->rid_len <= 0 || !ls__same_window(e)) { LS__FAIL(1); return false; }
+    if (!W.uia || e->kind != LS_EDITOR_UIA || e->rid_len <= 0) { LS__FAIL(1); return false; }
+    if (!ls__same_window(e)) {
+        /* which part changed (diagnostics): 1 the foreground window, 2 the focused child window */
+        W.fail_extra = GetForegroundWindow() != e->top ? 1 : 2;
+        LS__FAIL(4);
+        return false;
+    }
     if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &x->el)) || !x->el) { LS__FAIL(2); return false; }
     int rid[LS_UIA_RID_MAX];
     int n = ls__rid(x->el, rid, LS_UIA_RID_MAX);

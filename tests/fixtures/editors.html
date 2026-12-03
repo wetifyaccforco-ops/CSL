@@ -39,6 +39,9 @@
     two                       two textareas (focus moves during a suggestion)
     button                    a focused button (no text field)
   Test hooks (keys only the harness presses):
+    F7  focus the editor and set the initial selection again (the harness
+        presses it once after a click into the page, when a new browser window
+        kept the focus in its own toolbar)
     F8  move the focus to the second editor (two)
     F9  the application changes the text: "Z" is prepended, the caret kept
     F10 the editor element is destroyed and rebuilt with the same text
@@ -346,6 +349,7 @@
     if (t !== last) { last = t; document.title = t; }
   }
   function hooks(ev) {
+    if (ev.key === "F7") { ev.preventDefault(); armed = true; apply(); return; }
     if (ev.key === "F8") { ev.preventDefault(); if (ed2) ed2.focus(); report(); }
     else if (ev.key === "F9") {
       ev.preventDefault();

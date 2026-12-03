@@ -597,8 +597,8 @@ static DWORD browser_thread(HWND w) { return GetWindowThreadProcessId(w, NULL); 
  * and the page or program itself reports its editor focused with the
  * requested selection (a precondition the harness waits for, never a CSL
  * result). Firefox may open a new window with the focus in its own toolbar:
- * F6, the browser's own key for moving the focus to the page, is then pressed
- * once, as a user would click into the page. */
+ * the harness then clicks into the page once, as a user would, and presses
+ * the page's F7 hook to restore the editor's focus and selection. */
 static bool fx_settled(HWND w, int s, int e, double timeout) {
     fx_state st;
     double t0 = now_ms();
@@ -616,8 +616,14 @@ static bool ready(browser *b, HWND w, const char *kind, int s, int e) {
     wait_layout(browser_thread(w), g_en, 1500);
     bool ok = fx_settled(w, s, e, 3000);
     if (!ok && b->gecko && GetForegroundWindow() == w) {
-        printf("    %-9s %-10s page not focused in the new window: F6 (focus to the page)\n", bname(b), kind);
-        press(VK_F6);
+        /* a click on the empty page below the editor puts the focus into the
+         * page, then F7 has the page focus its editor with the initial selection */
+        RECT wr;
+        GetWindowRect(w, &wr);
+        printf("    %-9s %-10s page not focused in the new window: click into the page, then F7\n", bname(b), kind);
+        click_at((wr.left + wr.right) / 2, wr.bottom - 40);
+        pump(300);
+        press(VK_F7);
         ok = fx_settled(w, s, e, 3000);
     }
     if (!ok) {
@@ -768,7 +774,17 @@ static void multiline_case(browser *b, const char *kind) {
     send_hotkey(VK_SPACE);
     bool fixed = wait_value(w, L"keep\n\u0633\u0644\u0627\u0645 \u0645\u0646\n\u062F\u0627\u0631\u0645 \u0641\u0627\u0631\u0633\u06CC\nend", 5000, NULL, &st);
     printf("    %-9s %-10s manual multi-line: %s\n", bname(b), kind, fixed ? "corrected" : "NOT corrected");
-    if (!fixed) { show("state", &st); diagnose(); }
+    if (!fixed) {
+        show("state", &st);
+        GUITHREADINFO gi;
+        memset(&gi, 0, sizeof gi);
+        gi.cbSize = sizeof gi;
+        wchar_t fc[64] = L"";
+        if (GetGUIThreadInfo(browser_thread(w), &gi) && gi.hwndFocus) GetClassNameW(gi.hwndFocus, fc, 64);
+        printf("      windows: foreground is the fixture %d, focused child window [%ls] %s\n", GetForegroundWindow() == w, fc,
+               gi.hwndFocus == w ? "(the top window)" : "");
+        diagnose();
+    }
     CHECK(fixed);
     CHECK(st.sub == 0);
     mark(r, CAP_MULTILINE, fixed && st.sub == 0);
