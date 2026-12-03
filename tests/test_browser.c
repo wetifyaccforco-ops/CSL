@@ -284,6 +284,9 @@ typedef struct browser {
     wchar_t profile[MAX_PATH];
     PROCESS_INFORMATION pi;    /* the first (browser) process */
     bool found;
+    bool app;                  /* a desktop fixture program (Qt, WinForms, WPF): exe runs args + fixture arguments */
+    wchar_t args[2 * MAX_PATH];
+    const char *why_missing;   /* when not found */
 } browser;
 
 static bool app_path(const wchar_t *name, wchar_t *out) {
@@ -322,6 +325,18 @@ static void url_escape(const wchar_t *in, wchar_t *out, int cap) {
 
 static int g_tag;
 
+/* desktop fixture processes, ended at the end of each pass */
+static HANDLE g_apps[512];
+static int g_app_count;
+static void app_track(HANDLE p) { if (g_app_count < 512) g_apps[g_app_count++] = p; else CloseHandle(p); }
+static void app_end_all(void) {
+    for (int i = 0; i < g_app_count; i++) {
+        if (WaitForSingleObject(g_apps[i], 2000) != WAIT_OBJECT_0) TerminateProcess(g_apps[i], 0);
+        CloseHandle(g_apps[i]);
+    }
+    g_app_count = 0;
+}
+
 /* Opens the fixture in an app window of the browser; returns its window. */
 static HWND open_fixture(browser *b, const char *kind, const wchar_t *text, int s, int e, int *tag_out) {
     int tag = ++g_tag;
@@ -330,6 +345,34 @@ static HWND open_fixture(browser *b, const char *kind, const wchar_t *text, int 
     wchar_t k[64];
     url_escape(text, v, 1024);
     MultiByteToWideChar(CP_UTF8, 0, kind, -1, k, 64);
+    if (b->app) {
+        /* the text starts with "_" so that an empty text survives the command line */
+        swprintf(cmd, 8192, L"\"%s\" %s %s %d _%s %d %d", b->exe, b->args, k, tag, v, s, e);
+        STARTUPINFOW si = { sizeof si };
+        PROCESS_INFORMATION pi;
+        if (!CreateProcessW(b->exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return NULL;
+        CloseHandle(pi.hThread);
+        app_track(pi.hProcess);
+        AllowSetForegroundWindow(pi.dwProcessId);
+        wchar_t prefix[64];
+        swprintf(prefix, 64, L"CSLFX|%d|", tag);
+        double t0 = now_ms();
+        while (now_ms() - t0 < 30000) {
+            HWND w = NULL;
+            while ((w = FindWindowExW(NULL, w, NULL, NULL)) != NULL) {
+                wchar_t t[64];
+                if (GetWindowTextW(w, t, 64) > 0 && !wcsncmp(t, prefix, wcslen(prefix)) && IsWindowVisible(w)) return w;
+            }
+            if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+                DWORD code = 0;
+                GetExitCodeProcess(pi.hProcess, &code);
+                printf("    %-9s %-10s the fixture program exited before its window appeared (exit %lu)\n", b->name, kind, (unsigned long)code);
+                return NULL;
+            }
+            pump(50);
+        }
+        return NULL;
+    }
     wchar_t path[MAX_PATH];
     swprintf(path, MAX_PATH, L"%s\\editors.html", g_fixdir);
     for (wchar_t *p = path; *p; p++) if (*p == L'\\') *p = L'/';
@@ -368,6 +411,7 @@ static void close_fixture(HWND w) {
 }
 
 static void browser_quit(browser *b) {
+    if (b->app) { app_end_all(); return; }
     if (!b->pi.hProcess) return;
     /* close every remaining window of the profile, then the process */
     if (WaitForSingleObject(b->pi.hProcess, 3000) != WAIT_OBJECT_0) TerminateProcess(b->pi.hProcess, 0);
@@ -567,10 +611,10 @@ static void manual_case(browser *b, const char *kind, bool shots) {
     int tag;
     const wchar_t *text = L"hello sghl lk world";
     HWND w = open_ready(b, kind, text, 6, 13, &tag);
-    if (!w) NOT_READY((strcmp(kind, "ce_nested") ? 9 : 10), CAP_MANUAL);
+    if (!w) NOT_READY((strstr(kind, "nested") ? 10 : 9), CAP_MANUAL);
     fx_state st;
     fx_read(w, &st);
-    bool nested = !strcmp(kind, "ce_nested");
+    bool nested = strstr(kind, "nested") != NULL;
     const wchar_t *pre = nested ? L"Bold " : L"", *post = nested ? L" italic link" : L"";
     wchar_t want[512], typed[512], undone[512];
     swprintf(want, 512, L"%shello %s world%s", pre, FA_SALAM_MAN, post);
@@ -994,6 +1038,25 @@ static void run_browser(browser *b, bool full) {
            b->name, cpu1 - cpu0, (w1 - w0) / 1000.0, h0, h1, pmc.WorkingSetSize / 1048576.0, pmc.PrivateUsage / 1048576.0);
 }
 
+/* Desktop editors: the same cases, with the kinds each toolkit has. */
+typedef struct desk_kinds {
+    const char *manual[6], *fa_en[3], *multi[3], *smart[5], *secure[3], *text_race, *rebuild_race, *sw;
+} desk_kinds;
+static void run_desktop(browser *b, const desk_kinds *k) {
+    printf("\n  == %s: %ls %ls ==\n", b->name, b->exe, b->args);
+    for (int i = 0; k->manual[i]; i++) manual_case(b, k->manual[i], false);
+    for (int i = 0; k->fa_en[i]; i++) manual_fa_en_case(b, k->fa_en[i], false);
+    for (int i = 0; k->multi[i]; i++) multiline_case(b, k->multi[i]);
+    for (int i = 0; k->smart[i]; i++) smart_case(b, k->smart[i], NULL, NULL);
+    for (int i = 0; k->secure[i]; i++) secure_case(b, k->secure[i]);
+    unsupported_case(b);
+    race_case(b, k->text_race, VK_F9, "text changed");
+    race_case(b, k->rebuild_race, VK_F10, "editor rebuilt");
+    race_case(b, "two", VK_F8, "focus moved");
+    switch_case(b, k->sw);
+    app_end_all();
+}
+
 /* Repeated corrections and undos in one editor: CSL's handles stay flat
  * (no per-operation leak of COM objects, events or threads). */
 static void steady_state(browser *b) {
@@ -1075,12 +1138,20 @@ static void idle_with_browser(browser *b) {
     close_fixture(w);
 }
 
+static bool g_desktop;
 static void write_matrix(void) {
     char path[MAX_PATH];
     FILE *f = NULL;
-    if (g_out) { snprintf(path, sizeof path, "%s\\browser-compatibility-matrix.md", g_out); f = fopen(path, "wb"); }
-    printf("\n  Browser compatibility matrix (local fixtures; real authenticated sites are NOT RUN here)\n");
-    if (f) {
+    if (g_out) { snprintf(path, sizeof path, "%s\\%s-compatibility-matrix.md", g_out, g_desktop ? "desktop" : "browser"); f = fopen(path, "wb"); }
+    if (g_desktop) printf("\n  Desktop compatibility matrix (representative fixtures; real applications such as Telegram Desktop are NOT RUN here)\n");
+    else printf("\n  Browser compatibility matrix (local fixtures; real authenticated sites are NOT RUN here)\n");
+    if (f && g_desktop) {
+        fprintf(f, "# Desktop compatibility matrix (automated, representative fixtures)\n\n");
+        fprintf(f, "Real Qt 6 (PySide6), Windows Forms and WPF controls in their own processes on the CI runner (tests/fixtures/qt_editors.py, "
+                   "tests/fixtures/dotnet_editors.ps1), the real LangSwitch.exe. A fixture result is a result for that toolkit's standard control, "
+                   "not for a particular application built on it (Telegram Desktop, ...): those are NOT RUN here.\n\n");
+        fprintf(f, "| Toolkit | Editor |");
+    } else if (f) {
         fprintf(f, "# Browser compatibility matrix (automated, local fixtures)\n\n");
         fprintf(f, "Real Chrome/Edge processes on the CI runner, tests/fixtures/editors.html, the real LangSwitch.exe. "
                    "A fixture result is not a result for a real website (ChatGPT, Gmail, ...): those are NOT RUN here.\n\n");
@@ -1107,10 +1178,90 @@ static void write_matrix(void) {
     }
 }
 
+static void print_latency(void) {
+    if (g_time.manual_n) {
+        double sum = 0, mx = 0;
+        for (int i = 0; i < g_time.manual_n; i++) { sum += g_time.manual_ms[i]; if (g_time.manual_ms[i] > mx) mx = g_time.manual_ms[i]; }
+        printf("\n  manual correction latency (shortcut -> text verified in the editor): mean %.0f ms, max %.0f ms over %d corrections\n",
+               sum / g_time.manual_n, mx, g_time.manual_n);
+    }
+    if (g_time.apply_n) {
+        double sum = 0, mx = 0;
+        for (int i = 0; i < g_time.apply_n; i++) { sum += g_time.apply_ms[i]; if (g_time.apply_ms[i] > mx) mx = g_time.apply_ms[i]; }
+        printf("  suggestion apply latency (click -> text verified in the editor): mean %.0f ms, max %.0f ms over %d\n",
+               sum / g_time.apply_n, mx, g_time.apply_n);
+    }
+}
+
+/* Runs a program and returns its exit code (-1 when it could not start or took longer than timeout_ms). */
+static long run_wait(const wchar_t *exe, wchar_t *cmd, DWORD timeout_ms) {
+    STARTUPINFOW si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return -1;
+    CloseHandle(pi.hThread);
+    DWORD code = (DWORD)-1;
+    if (WaitForSingleObject(pi.hProcess, timeout_ms) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    else TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hProcess);
+    return (long)code;
+}
+
+static int desktop_main(void) {
+    static browser qt, wf, wpf;
+    memset(&qt, 0, sizeof qt); memset(&wf, 0, sizeof wf); memset(&wpf, 0, sizeof wpf);
+    qt.name = "Qt 6"; wf.name = "WinForms"; wpf.name = "WPF";
+    qt.app = wf.app = wpf.app = true;
+    /* Qt: Python with PySide6 (installed by CI for the fixture only) */
+    wchar_t *part = NULL;
+    if (SearchPathW(NULL, L"python.exe", NULL, MAX_PATH, qt.exe, &part)) {
+        static wchar_t cmd[MAX_PATH + 128];
+        swprintf(cmd, MAX_PATH + 128, L"\"%s\" -c \"import PySide6.QtWidgets\"", qt.exe);
+        long rc = run_wait(qt.exe, cmd, 60000);
+        qt.found = rc == 0;
+        if (!qt.found) qt.why_missing = "PySide6 (Qt for Python) is not installed";
+    } else qt.why_missing = "Python is not installed";
+    swprintf(qt.args, 2 * MAX_PATH, L"\"%s\\qt_editors.py\"", g_fixdir);
+    /* Windows Forms and WPF: Windows PowerShell (STA) with the .NET Framework */
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    swprintf(wf.exe, MAX_PATH, L"%s\\WindowsPowerShell\\v1.0\\powershell.exe", sys);
+    wcscpy(wpf.exe, wf.exe);
+    wf.found = wpf.found = GetFileAttributesW(wf.exe) != INVALID_FILE_ATTRIBUTES;
+    if (!wf.found) wf.why_missing = wpf.why_missing = "Windows PowerShell is not available";
+    swprintf(wf.args, 2 * MAX_PATH, L"-NoProfile -ExecutionPolicy Bypass -STA -File \"%s\\dotnet_editors.ps1\" winforms", g_fixdir);
+    swprintf(wpf.args, 2 * MAX_PATH, L"-NoProfile -ExecutionPolicy Bypass -STA -File \"%s\\dotnet_editors.ps1\" wpf", g_fixdir);
+    printf("Qt 6: %ls\nWinForms/WPF: %ls\n", qt.found ? qt.exe : L"(not available)", wf.found ? wf.exe : L"(not available)");
+
+    if (!csl_start()) { fprintf(stderr, "LangSwitch.exe did not start\n"); csl_stop(); return 1; }
+    printf("LangSwitch.exe started (Smart Suggestions on)\n");
+    pump(800);
+    static const desk_kinds QT = { { "line", "composer", "plain", "nested", NULL }, { "line", "composer", NULL }, { "composer", "plain", NULL },
+                                   { "line", "composer", "plain", NULL }, { "password", "readonly", NULL }, "line", "composer", "composer" };
+    static const desk_kinds DOTNET = { { "line", "multi", "rich", NULL }, { "line", "rich", NULL }, { "multi", "rich", NULL },
+                                       { "line", "multi", "rich", NULL }, { "password", "readonly", NULL }, "line", "rich", "multi" };
+    browser *all[3] = { &qt, &wf, &wpf };
+    for (int i = 0; i < 3; i++) {
+        browser *b = all[i];
+        if (b->found) run_desktop(b, i == 0 ? &QT : &DOTNET);
+        else {
+            printf("\n  == %s: NOT RUN (%s) ==\n", b->name, b->why_missing);
+            NOT_RUN(b->why_missing);
+            row_of(b->name, "all")->r[CAP_MANUAL] = R_NOTRUN;
+        }
+    }
+    print_latency();
+    write_matrix();
+    csl_stop();
+    printf("\n%d not run\n", g_not_run);
+    printf("check accounting: %d run + %d blocked = %d planned\n", ls_t_run, g_blocked, ls_t_run + g_blocked);
+    return TEST_SUMMARY();
+}
+
 int wmain(int argc, wchar_t **argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     static char out[MAX_PATH];
-    if (argc < 4) { fprintf(stderr, "usage: test_browser <LangSwitch.exe> <fixtures dir> <evidence dir>\n"); return 2; }
+    if (argc < 4) { fprintf(stderr, "usage: test_browser <LangSwitch.exe> <fixtures dir> <evidence dir> [desktop]\n"); return 2; }
+    g_desktop = argc > 4 && !wcscmp(argv[4], L"desktop");
     g_app = argv[1];
     g_fixdir = argv[2];
     WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, out, MAX_PATH, NULL, NULL);
@@ -1118,6 +1269,8 @@ int wmain(int argc, wchar_t **argv) {
     g_en = LoadKeyboardLayoutW(L"00000409", KLF_NOTELLSHELL);
     g_fa = LoadKeyboardLayoutW(L"00000429", KLF_NOTELLSHELL);
     if (!g_en || !g_fa) { fprintf(stderr, "cannot load the test keyboard layouts\n"); return 77; }
+
+    if (g_desktop) return desktop_main();
 
     browser chrome = { "Chrome", L"chrome.exe" }, edge = { "Edge", L"msedge.exe" }, chrome_forced = { "Chrome", L"chrome.exe" };
     chrome.found = app_path(L"chrome.exe", chrome.exe);

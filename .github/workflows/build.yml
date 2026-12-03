@@ -20,7 +20,7 @@ jobs:
     # Pushes to a branch with an open pull request are built once, by the push.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - name: Check out
         uses: actions/checkout@v5
@@ -30,6 +30,17 @@ jobs:
 
       - name: Build Release (MSVC /W4 /WX, /analyze)
         run: cmake --build build --config Release --parallel
+
+      - name: Python for the Qt test fixture (not part of the product)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Qt for Python (desktop test fixture only)
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --no-input PySide6-Essentials==6.8.1
+          python -c "import PySide6, PySide6.QtCore as c; print('PySide6', PySide6.__version__, 'Qt', c.qVersion())"
 
       - name: Run tests
         shell: pwsh
