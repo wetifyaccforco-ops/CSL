@@ -19,7 +19,9 @@
 extern "C" {
 #endif
 
-#define LS_SETTINGS_VERSION 1
+/* 2: island_visibility (three modes) replaces show_island; language change
+ * feedback and fullscreen awareness. A version 1 file is migrated on load. */
+#define LS_SETTINGS_VERSION 2
 
 /* RegisterHotKey modifier bits (same values as MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN) */
 #define LS_MOD_ALT     0x1u
@@ -49,7 +51,8 @@ typedef enum ls_quiet { LS_QUIET_OFF = 0, LS_QUIET_UNTIL, LS_QUIET_MANUAL } ls_q
 typedef struct ls_settings {
     int version;
     /* General */
-    bool show_island;
+    int island_visibility;    /* ls_visibility: Always visible, Suggestions only, Hidden */
+    int island_last_visible;  /* the visible mode a toggle restores from Hidden (Always or Suggestions only) */
     /* Appearance */
     int scale_pct;            /* 75..150, step 5 */
     int idle_opacity;         /* 35..100, step 5 */
@@ -64,7 +67,10 @@ typedef struct ls_settings {
     bool drag_protection;
     bool animations;
     int anim_ms;              /* 100..400, step 10 */
-    bool feedback;
+    bool feedback;            /* correction feedback */
+    bool lang_feedback;       /* Language change feedback */
+    bool lang_feedback_hidden;/* Briefly show language changes when the indicator is hidden (Suggestions only) */
+    bool hide_fullscreen;     /* Hide in fullscreen */
     int quiet;                /* ls_quiet */
     int64_t quiet_until;      /* unix seconds, LS_QUIET_UNTIL only */
     /* Correction */
@@ -111,6 +117,7 @@ typedef struct ls_ini_result {
     int version;         /* as written */
     int unknown_keys;    /* kept out, not an error (forward compatible) */
     int bad_values;      /* unparsable values: their defaults stay */
+    bool migrated_visibility; /* a version 1 show_island became island_visibility */
 } ls_ini_result;
 
 /* Reads INI text over the defaults (call ls_settings_defaults first), then
@@ -148,6 +155,17 @@ bool ls_app_normalize(const char *in, char *out, size_t cap);
 bool ls_settings_has_app(const ls_settings *s, const char *exe);
 bool ls_settings_add_app(ls_settings *s, const char *exe);
 bool ls_settings_remove_app(ls_settings *s, const char *exe);
+
+/* ---- island visibility ---- */
+
+/* Hidden <-> the last visible mode (tray click, visibility shortcut). The
+ * preferred visible mode is never lost by hiding. */
+void ls_settings_toggle_visibility(ls_settings *s);
+/* Sets a mode chosen explicitly (settings page, tray menu); a visible mode
+ * also becomes the one a toggle restores. */
+void ls_settings_set_visibility(ls_settings *s, int mode);
+/* The version 1 boolean as a mode: shown -> Always visible, hidden -> Hidden. */
+int ls_visibility_from_legacy(bool shown);
 
 /* ---- quiet mode ---- */
 

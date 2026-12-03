@@ -57,7 +57,8 @@ const char *ls_shortcut_action_name(ls_shortcut_action a) { return (a >= 0 && a 
 void ls_settings_defaults(ls_settings *s) {
     memset(s, 0, sizeof *s);
     s->version = LS_SETTINGS_VERSION;
-    s->show_island = true;
+    s->island_visibility = LS_VIS_ALWAYS;
+    s->island_last_visible = LS_VIS_ALWAYS;
     s->scale_pct = 100;
     s->idle_opacity = 65;
     s->active_opacity = 97;
@@ -71,6 +72,9 @@ void ls_settings_defaults(ls_settings *s) {
     s->animations = true;
     s->anim_ms = 180;
     s->feedback = true;
+    s->lang_feedback = true;            /* on for the ordinary visible indicator */
+    s->lang_feedback_hidden = false;    /* strict Suggestions only by default */
+    s->hide_fullscreen = true;
     s->quiet = LS_QUIET_OFF;
     s->smart_mode = 0;                  /* a new installation starts with smart correction off */
     s->suggest_delay_ms = 700;
@@ -101,6 +105,12 @@ static int ls__enum(int *v, int count, int def) {
 int ls_settings_validate(ls_settings *s, bool auto_allowed) {
     int n = 0;
     if (s->version != LS_SETTINGS_VERSION) { s->version = LS_SETTINGS_VERSION; n++; }
+    n += ls__enum(&s->island_visibility, LS_VIS_COUNT, LS_VIS_ALWAYS);
+    if (s->island_last_visible != LS_VIS_ALWAYS && s->island_last_visible != LS_VIS_SUGGESTIONS) { s->island_last_visible = LS_VIS_ALWAYS; n++; }
+    if (s->island_visibility != LS_VIS_HIDDEN && s->island_last_visible != s->island_visibility) {
+        s->island_last_visible = s->island_visibility;    /* the visible mode in use is the one a toggle restores */
+        n++;
+    }
     n += ls__clamp_step(&s->scale_pct, LS_SCALE_MIN, LS_SCALE_MAX, 5, 100);
     n += ls__clamp_step(&s->idle_opacity, LS_IDLE_OPACITY_MIN, 100, 5, 65);
     n += ls__clamp_step(&s->active_opacity, LS_ACTIVE_OPACITY_MIN, 100, 1, 97);
@@ -308,6 +318,25 @@ bool ls_settings_remove_app(ls_settings *s, const char *exe) {
     return false;
 }
 
+/* ---- island visibility ---- */
+
+int ls_visibility_from_legacy(bool shown) { return shown ? LS_VIS_ALWAYS : LS_VIS_HIDDEN; }
+
+void ls_settings_set_visibility(ls_settings *s, int mode) {
+    if (mode < 0 || mode >= LS_VIS_COUNT) return;
+    s->island_visibility = mode;
+    if (mode != LS_VIS_HIDDEN) s->island_last_visible = mode;
+}
+
+void ls_settings_toggle_visibility(ls_settings *s) {
+    if (s->island_visibility != LS_VIS_HIDDEN) {
+        s->island_last_visible = ls_visibility_restore_target(s->island_visibility);
+        s->island_visibility = LS_VIS_HIDDEN;
+    } else {
+        s->island_visibility = ls_visibility_restore_target(s->island_last_visible);
+    }
+}
+
 /* ---- quiet mode ---- */
 
 bool ls_quiet_active(const ls_settings *s, int64_t now) {
@@ -338,7 +367,8 @@ typedef enum { LS_K_INT, LS_K_BOOL, LS_K_I64 } ls__kind;
 typedef struct { const char *key; ls__kind kind; size_t off; } ls__field;
 #define LS_F(k, t, f) { k, t, offsetof(ls_settings, f) }
 static const ls__field LS_FIELDS[] = {
-    LS_F("show_island", LS_K_BOOL, show_island),
+    LS_F("island_visibility", LS_K_INT, island_visibility),
+    LS_F("island_last_visible", LS_K_INT, island_last_visible),
     LS_F("scale_percent", LS_K_INT, scale_pct),
     LS_F("idle_opacity", LS_K_INT, idle_opacity),
     LS_F("active_opacity", LS_K_INT, active_opacity),
@@ -352,6 +382,9 @@ static const ls__field LS_FIELDS[] = {
     LS_F("animations", LS_K_BOOL, animations),
     LS_F("animation_ms", LS_K_INT, anim_ms),
     LS_F("correction_feedback", LS_K_BOOL, feedback),
+    LS_F("language_feedback", LS_K_BOOL, lang_feedback),
+    LS_F("language_feedback_hidden", LS_K_BOOL, lang_feedback_hidden),
+    LS_F("hide_in_fullscreen", LS_K_BOOL, hide_fullscreen),
     LS_F("quiet_mode", LS_K_INT, quiet),
     LS_F("quiet_until", LS_K_I64, quiet_until),
     LS_F("smart_mode", LS_K_INT, smart_mode),
@@ -394,6 +427,7 @@ ls_ini_result ls_settings_from_ini(ls_settings *s, const char *text, size_t len)
     if (!text) return r;
     enum { SEC_NONE, SEC_CSL, SEC_APPS, SEC_OTHER } sec = SEC_NONE;
     bool apps_reset = false, have_section = false, have_version = false;
+    bool have_visibility = false, legacy_seen = false, legacy_shown = true;
     size_t i = 0;
     if (len >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) i = 3;
     while (i < len) {
@@ -436,6 +470,13 @@ ls_ini_result ls_settings_from_ini(ls_settings *s, const char *text, size_t len)
             if (ls__parse_int(val, &x)) { r.version = (int)x; have_version = true; } else r.bad_values++;
             continue;
         }
+        if (!strcmp(key, "show_island")) {
+            /* version 1: a visible / hidden switch, migrated below */
+            if (ls__parse_int(val, &x) && (x == 0 || x == 1)) { legacy_seen = true; legacy_shown = x != 0; }
+            else r.bad_values++;
+            continue;
+        }
+        if (!strcmp(key, "island_visibility")) have_visibility = true;
         bool done = false;
         for (size_t f = 0; f < sizeof LS_FIELDS / sizeof LS_FIELDS[0] && !done; f++) {
             if (strcmp(key, LS_FIELDS[f].key)) continue;
@@ -460,6 +501,10 @@ ls_ini_result ls_settings_from_ini(ls_settings *s, const char *text, size_t len)
             else r.bad_values++;
         }
         if (!done) r.unknown_keys++;
+    }
+    if (legacy_seen && !have_visibility) {
+        ls_settings_set_visibility(s, ls_visibility_from_legacy(legacy_shown));
+        r.migrated_visibility = true;
     }
     r.recognized = have_section && have_version;
     return r;

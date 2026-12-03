@@ -96,17 +96,45 @@ void ls_compute_geometry(int count, const float *label_widths, ls_geometry *out)
     ls_compute_geometry_ex(count, label_widths, 1.0f, false, out);
 }
 
-void ls_compute_collapsed_ex(float active_label_width, float k, ls_collapsed *out) {
+float ls_shape_half_width(float w, float h, float radius, float y) {
+    if (radius > h) radius = h;
+    if (radius * 2.0f > w) radius = w * 0.5f;
+    if (radius < 0.0f) radius = 0.0f;
+    float cy = h - radius;                       /* centers of the lower corner circles */
+    if (y <= cy) return w * 0.5f;
+    float dy = y - cy;
+    if (dy >= radius) return w * 0.5f - radius;
+    return w * 0.5f - radius + sqrtf(radius * radius - dy * dy);
+}
+
+void ls_compute_compact(float label_width, float cap_height, float k, ls_collapsed *out) {
     memset(out, 0, sizeof *out);
     if (k <= 0.0f) k = 1.0f;
-    float need = ceilf(active_label_width > 0 ? active_label_width : 0.0f) +
-                 2.0f * (LS_COLLAPSED_INSET_DIP + LS_COLLAPSED_TEXT_PAD) * k;
+    const float h = LS_COLLAPSED_HEIGHT_DIP * k, r = LS_COLLAPSED_RADIUS_DIP * k, pad = LS_COLLAPSED_TEXT_PAD * k;
+    if (cap_height <= 0.0f) cap_height = LS_COLLAPSED_CAP_RATIO * LS_COLLAPSED_FONT_DIP * k;
+    const float center = LS_COLLAPSED_LABEL_Y * h;
+    float bottom = center + cap_height * 0.5f;   /* the cap box's lowest point: where the curve is narrowest */
+    if (bottom > h) bottom = h;
+    /* how far the curve has moved in from the sides at that depth */
+    float inset = 0.0f;
+    if (bottom > h - r) {
+        float dy = bottom - (h - r);
+        float q = r * r - dy * dy;
+        inset = r - (q > 0.0f ? sqrtf(q) : 0.0f);
+    }
+    float lw = label_width > 0.0f ? ceilf(label_width) : 0.0f;
+    float need = lw + 2.0f * (pad + inset);
     float w = LS_COLLAPSED_WIDTH_DIP * k;
-    out->width = need > w ? need : w;
-    out->height = LS_COLLAPSED_HEIGHT_DIP * k;
-    out->radius = LS_COLLAPSED_RADIUS_DIP * k;
-    float in = LS_COLLAPSED_INSET_DIP * k;
-    out->pill = (ls_rectf){ in, in, out->width - 2.0f * in, out->height - 2.0f * in };
+    if (need > w) w = ceilf(need);
+    out->width = w;
+    out->height = h;
+    out->radius = r;
+    out->pill = (ls_rectf){ 0.0f, 0.0f, w, h };
+    out->label = (ls_rectf){ 0.0f, center - h * 0.5f, w, h };
+}
+
+void ls_compute_collapsed_ex(float active_label_width, float k, ls_collapsed *out) {
+    ls_compute_compact(active_label_width, 0.0f, k, out);
 }
 
 void ls_compute_collapsed(float active_label_width, ls_collapsed *out) { ls_compute_collapsed_ex(active_label_width, 1.0f, out); }
@@ -351,6 +379,97 @@ void ls_place(ls_recti work, int width_px, float scale, int *x, int *y) {
     if (width_px > work_w) px = work.left;
     *x = px;
     *y = work.top + ls_dip_to_px(LS_TOP_MARGIN_DIP, scale);
+}
+
+/* ---- island visibility ---- */
+
+const char *ls_visibility_name(int mode) {
+    switch (mode) {
+    case LS_VIS_ALWAYS: return "Always visible";
+    case LS_VIS_SUGGESTIONS: return "Suggestions only";
+    case LS_VIS_HIDDEN: return "Hidden";
+    default: return "?";
+    }
+}
+
+ls_visibility ls_visibility_restore_target(int last) {
+    return last == LS_VIS_SUGGESTIONS ? LS_VIS_SUGGESTIONS : LS_VIS_ALWAYS;
+}
+
+ls_presence ls_presence_decide(const ls_presence_input *in) {
+    ls_presence p;
+    memset(&p, 0, sizeof p);
+    int m = (int)in->mode;
+    ls_visibility mode = (m >= 0 && m < (int)LS_VIS_COUNT) ? (ls_visibility)m : LS_VIS_ALWAYS;
+    if (in->reveal) {
+        /* asked for on purpose: the whole island, for as long as it stays open */
+        p.window = p.indicator = p.hover = p.notices = true;
+        p.smart = mode != LS_VIS_HIDDEN && !in->fullscreen;
+        return p;
+    }
+    if (in->fullscreen) return p;                /* nothing over fullscreen content, nothing observed */
+    switch (mode) {
+    case LS_VIS_ALWAYS:
+        p.window = p.indicator = p.hover = p.notices = p.smart = p.layout_feedback = true;
+        break;
+    case LS_VIS_SUGGESTIONS:
+        p.notices = p.smart = p.layout_feedback = true;
+        p.indicator = in->flash && !in->notice;  /* a brief, click-through language display */
+        p.window = in->notice || p.indicator;    /* no window at all otherwise: nothing can block input */
+        break;
+    default:
+        break;                                   /* Hidden: nothing; smart suggestions suspended */
+    }
+    return p;
+}
+
+/* ---- fullscreen awareness ---- */
+
+static bool ls__shell_confirms(int st) {
+    return st == LS_QUNS_BUSY || st == LS_QUNS_D3D_FULLSCREEN || st == LS_QUNS_PRESENTATION;
+}
+
+bool ls_fullscreen_detect(const ls_fullscreen_probe *p) {
+    if (!p || !p->has_window || p->shell || p->own || p->cloaked) return false;
+    const ls_recti m = p->monitor, w = p->window;
+    if (m.right <= m.left || m.bottom <= m.top) return false;
+    bool covers = w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom;
+    if (!covers) return false;
+    /* An ordinary maximized window covers its monitor only when the work area
+     * is the whole monitor (auto-hidden taskbar, a monitor without one); a
+     * captioned window is a desktop window. Either is fullscreen only when
+     * the shell also reports a fullscreen application or presentation. */
+    if (p->maximized || p->caption) return ls__shell_confirms(p->shell_state);
+    return true;                                 /* borderless, covering the whole monitor */
+}
+
+ls_fs_change ls_fullscreen_update(ls_fullscreen_state *s, bool enabled, bool detected) {
+    bool now = enabled && detected;
+    if (now == s->active) return LS_FS_SAME;
+    s->active = now;
+    return now ? LS_FS_ENTER : LS_FS_EXIT;
+}
+
+/* ---- language change feedback ---- */
+
+ls_langfb_action ls_langfb_update(ls_langfb *s, const ls_langfb_input *in) {
+    if (in->layout == 0) return LS_LANGFB_NONE;               /* not verified: never shown */
+    if (!s->known) { s->known = true; s->layout = in->layout; return LS_LANGFB_NONE; }   /* startup is not a change */
+    if (s->layout == in->layout) return LS_LANGFB_NONE;       /* the same reading again (polling) */
+    s->layout = in->layout;                                   /* recorded either way: nothing is replayed */
+    if (!in->enabled || in->fullscreen || in->busy) return LS_LANGFB_NONE;
+    if (in->mode == LS_VIS_ALWAYS) return LS_LANGFB_EMPHASIZE;
+    if (in->mode == LS_VIS_SUGGESTIONS && in->when_hidden) return LS_LANGFB_FLASH;
+    return LS_LANGFB_NONE;
+}
+
+/* ---- native title bar theme ---- */
+
+bool ls_title_theme_needs_apply(ls_title_theme *t, bool dark) {
+    if (t->applied && t->dark == dark) return false;
+    t->applied = true;
+    t->dark = dark;
+    return true;
 }
 
 /* ---- color ---- */

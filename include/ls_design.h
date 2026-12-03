@@ -22,7 +22,7 @@ typedef enum ls_type_role {
 #define LS_TEXT_BODY         13.0f
 #define LS_TEXT_CONTROL      13.0f
 #define LS_TEXT_LABEL        14.0f   /* language segments (active island) */
-#define LS_TEXT_LABEL_IDLE   13.0f   /* language label (idle island) */
+#define LS_TEXT_LABEL_IDLE   11.0f   /* language label (compact idle indicator, SemiBold) */
 #define LS_TEXT_PREVIEW      15.0f   /* corrected text in a suggestion */
 #define LS_TEXT_SECTION      14.0f
 #define LS_TEXT_TITLE        22.0f

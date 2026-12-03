@@ -110,25 +110,33 @@ TEST(open_wide_label_widens_all_segments) {
 TEST(island_radii) {
     CHECK_NEAR(LS_OUTER_RADIUS_DIP * 2, LS_HEIGHT_DIP, 0.001);              /* fully round */
     CHECK_NEAR(LS_INNER_RADIUS_DIP * 2, LS_HEIGHT_DIP - 2 * LS_PADDING_DIP, 0.001);
-    CHECK_NEAR(LS_COLLAPSED_RADIUS_DIP * 2, LS_COLLAPSED_HEIGHT_DIP, 0.001);
+    CHECK_NEAR(LS_COLLAPSED_RADIUS_DIP, LS_COLLAPSED_HEIGHT_DIP, 0.001);     /* compact idle: a semicircle */
+    CHECK_NEAR(LS_COLLAPSED_RADIUS_DIP * 2, LS_COLLAPSED_WIDTH_DIP, 0.001);
     CHECK_NEAR(LS_TOP_MARGIN_DIP, 0, 0.0001);
 }
 
 TEST(idle_geometry) {
     ls_collapsed c;
-    ls_compute_collapsed(20, &c);                         /* "EN" at 13 DIP */
-    CHECK_NEAR(c.width, 68, 0.01);
-    CHECK_NEAR(c.height, 26, 0.01);
-    CHECK_NEAR(c.pill.x, 3, 0.01);
-    CHECK_NEAR(c.pill.w, 62, 0.01);
-    CHECK_NEAR(c.pill.h, 20, 0.01);
-    ls_compute_collapsed(52, &c);                         /* "EN-US": grows to fit */
-    CHECK_NEAR(c.width, 52 + 2 * (3 + 10), 0.01);
+    ls_compute_collapsed(16, &c);                         /* "EN" at 11 DIP */
+    CHECK_NEAR(c.width, 38, 0.01);
+    CHECK_NEAR(c.height, 19, 0.01);
+    CHECK_NEAR(c.radius, 19, 0.01);                       /* flat top, semicircular bottom */
+    CHECK_NEAR(c.pill.x, 0, 0.01);                        /* the accent is the indicator: no inset capsule */
+    CHECK_NEAR(c.pill.w, 38, 0.01);
+    CHECK_NEAR(c.pill.h, 19, 0.01);
+    CHECK_NEAR(c.label.y + c.label.h / 2, 19 * LS_COLLAPSED_LABEL_Y, 0.01);
+    ls_compute_collapsed(34, &c);                         /* "EN-US": grows to fit, curve clear of the label */
+    CHECK(c.width > 38 && c.width >= 34 + 2 * LS_COLLAPSED_TEXT_PAD);
+    float bottom = c.label.y + c.label.h / 2 + LS_COLLAPSED_CAP_RATIO * LS_COLLAPSED_FONT_DIP / 2;
+    CHECK(ls_shape_half_width(c.width, c.height, c.radius, bottom) >= 34 / 2.0f + LS_COLLAPSED_TEXT_PAD - 0.01f);
     ls_compute_collapsed(0, &c);
-    CHECK_NEAR(c.width, 68, 0.01);
-    ls_compute_collapsed_ex(15, 0.75f, &c);
-    CHECK_NEAR(c.width, 51, 0.01);
-    CHECK_NEAR(c.height, 19.5f, 0.01);
+    CHECK_NEAR(c.width, 38, 0.01);
+    ls_compute_collapsed_ex(12, 0.75f, &c);
+    CHECK_NEAR(c.width, 28.5f, 0.01);
+    CHECK_NEAR(c.height, 14.25f, 0.01);
+    /* at least half the area of the previous 68 x 26 DIP capsule is gone */
+    ls_compute_collapsed(16, &c);
+    CHECK(c.width * c.height <= 0.5f * 68 * 26);
 }
 
 TEST(island_shape_hit_test) {
@@ -166,7 +174,7 @@ TEST(dpi_scaling_levels) {
     unsigned dpis[] = { 96, 120, 144, 168, 192 };
     int heights[] = { 46, 58, 69, 81, 92 };
     int widths[] = { 208, 260, 312, 364, 416 };
-    int idle[] = { 26, 33, 39, 46, 52 };
+    int idle[] = { 19, 24, 29, 33, 38 };
     for (int i = 0; i < 5; i++) {
         float s = ls_scale_for_dpi(dpis[i]);
         CHECK(ls_dip_to_px(LS_HEIGHT_DIP, s) == heights[i]);
@@ -444,7 +452,9 @@ TEST(settings_defaults_match_the_spec) {
     ls_settings s;
     ls_settings_defaults(&s);
     CHECK(s.version == LS_SETTINGS_VERSION);
-    CHECK(s.show_island && s.scale_pct == 100 && s.idle_opacity == 65 && s.active_opacity == 97);
+    CHECK(s.island_visibility == LS_VIS_ALWAYS && s.scale_pct == 100 && s.idle_opacity == 65 && s.active_opacity == 97);
+    CHECK(s.island_last_visible == LS_VIS_ALWAYS);
+    CHECK(s.lang_feedback && !s.lang_feedback_hidden && s.hide_fullscreen);   /* Phase 05 defaults */
     CHECK(s.theme == LS_THEME_SYSTEM && s.position == LS_POS_TOP_CENTER);
     CHECK(s.activation == LS_ACTIVATE_DELAYED && s.hover_delay_ms == 450 && s.collapse_delay_ms == 250);
     CHECK(s.click_through && s.drag_protection && s.animations && s.anim_ms == 180 && s.feedback);
@@ -526,6 +536,8 @@ TEST(settings_ini_round_trip) {
     s.scale_pct = 125; s.idle_opacity = 50; s.theme = LS_THEME_DARK; s.position = LS_POS_TOP_RIGHT;
     s.activation = LS_ACTIVATE_ALT; s.hover_delay_ms = 800; s.click_through = false; s.anim_ms = 250;
     s.quiet = LS_QUIET_UNTIL; s.quiet_until = 1900000000; s.smart_mode = 1; s.trailing_space = false;
+    ls_settings_set_visibility(&s, LS_VIS_SUGGESTIONS);
+    s.lang_feedback = false; s.lang_feedback_hidden = true; s.hide_fullscreen = false;
     ls_hotkey_parse("Ctrl+Shift+F7", &s.shortcuts[LS_SC_MANUAL]);
     CHECK(ls_settings_add_app(&s, "Notepad.EXE"));
     CHECK(ls_settings_add_app(&s, "code.exe"));
@@ -539,7 +551,8 @@ TEST(settings_ini_round_trip) {
     CHECK(strstr(ini, "exclude=notepad.exe") != NULL);
     ls_settings_defaults(&r);
     ls_ini_result res = ls_settings_from_ini(&r, ini, n);
-    CHECK(res.recognized && res.version == 1 && res.unknown_keys == 0 && res.bad_values == 0);
+    CHECK(res.recognized && res.version == LS_SETTINGS_VERSION && res.unknown_keys == 0 && res.bad_values == 0);
+    CHECK(!res.migrated_visibility);
     CHECK(ls_settings_validate(&r, false) == 0);
     CHECK(memcmp(&r, &s, sizeof s) == 0);
     CHECK(ls_settings_to_ini(&s, ini, 64) == 0);           /* does not fit: nothing half written */
@@ -556,7 +569,8 @@ TEST(settings_ini_malformed_and_unknown) {
     CHECK(r.unknown_keys == 2);                            /* future_key, [Other] x */
     CHECK(r.bad_values == 4);                              /* scale, show_island, no '=', ../bad */
     ls_settings_validate(&s, false);
-    CHECK(s.scale_pct == 100 && s.idle_opacity == 55 && s.theme == LS_THEME_DARK && s.show_island);
+    CHECK(s.scale_pct == 100 && s.idle_opacity == 55 && s.theme == LS_THEME_DARK && s.island_visibility == LS_VIS_ALWAYS);
+    CHECK(!r.migrated_visibility);                         /* an invalid old value migrates nothing */
     char b[48];
     CHECK(!strcmp(ls_hotkey_format(s.shortcuts[LS_SC_UNDO], b, sizeof b), "Ctrl+Alt+Backspace"));   /* invalid: default */
     CHECK(s.app_count == 1 && !strcmp(s.apps[0], "word.exe"));
@@ -614,6 +628,291 @@ TEST(startup_command_quotes_paths_with_spaces) {
     CHECK(!ls_startup_command(L"C:\\very\\long\\path.exe", out, 8));
 }
 
+/* ---- Phase 05: visibility, fullscreen, language feedback, title bar ---- */
+
+TEST(compact_geometry_scales_and_keeps_labels_clear) {
+    float ks[] = { 0.75f, 1.0f, 1.25f, 1.5f };
+    float labels[] = { 0, 14, 16, 22, 34, 48 };              /* FA, EN, ..., EN-US, a long label */
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 6; j++) {
+            ls_collapsed c;
+            float k = ks[i], lw = labels[j] * k, cap = 0.7f * 11.0f * k;
+            ls_compute_compact(lw, cap, k, &c);
+            CHECK_NEAR(c.height, 19 * k, 0.001);
+            CHECK_NEAR(c.radius, 19 * k, 0.001);
+            CHECK(c.width >= 38 * k - 0.001f);
+            float mid = c.label.y + c.label.h / 2;
+            CHECK_NEAR(mid, LS_COLLAPSED_LABEL_Y * 19 * k, 0.001);
+            /* the cap box sits inside the shape with the padding at every depth */
+            for (float y = mid - cap / 2; y <= mid + cap / 2; y += 0.25f)
+                CHECK(ls_shape_half_width(c.width, c.height, c.radius, y) >= lw / 2 + LS_COLLAPSED_TEXT_PAD * k - 0.01f);
+            CHECK(mid - cap / 2 > 0 && mid + cap / 2 < c.height);   /* within the flat top and the bottom */
+        }
+    /* the shape function agrees with the hit test that builds the region */
+    ls_rectf r = { 0, 0, 38, 19 };
+    for (float y = 0.5f; y < 19; y += 1.0f) {
+        float hw = ls_shape_half_width(38, 19, 19, y);
+        CHECK(ls_in_island_shape(r, 19, 19 - hw + 0.2f, y));
+        CHECK(!ls_in_island_shape(r, 19, 19 - hw - 0.3f, y));
+    }
+    CHECK_NEAR(ls_shape_half_width(38, 19, 19, 0), 19, 0.001);   /* full width at the top edge */
+    CHECK(ls_shape_half_width(38, 19, 19, 18.9f) < 2.0f);       /* round at the bottom */
+}
+
+TEST(compact_geometry_at_every_dpi) {
+    unsigned dpis[] = { 96, 120, 144, 168, 192 };
+    int w[] = { 38, 48, 57, 67, 76 }, h[] = { 19, 24, 29, 33, 38 };
+    for (int i = 0; i < 5; i++) {
+        float s = ls_scale_for_dpi(dpis[i]);
+        CHECK(ls_dip_to_px(LS_COLLAPSED_WIDTH_DIP, s) == w[i]);
+        CHECK(ls_dip_to_px(LS_COLLAPSED_HEIGHT_DIP, s) == h[i]);
+        CHECK(ls_dip_to_px(LS_COLLAPSED_RADIUS_DIP, s) == h[i]);
+    }
+    ls_recti work = { 0, 0, 1920, 1040 };
+    int x, y;
+    ls_place_ex(work, 38, 1.0f, LS_POS_TOP_CENTER, &x, &y);
+    CHECK(y == 0);                                       /* zero top offset */
+}
+
+TEST(visibility_migration_from_version_1) {
+    const char *shown = "[CSL]\nversion=1\nshow_island=1\n", *hidden = "[CSL]\nversion=1\nshow_island=0\n";
+    const char *both = "[CSL]\nversion=2\nshow_island=0\nisland_visibility=1\n";
+    ls_settings s;
+    ls_settings_defaults(&s);
+    ls_ini_result r = ls_settings_from_ini(&s, shown, strlen(shown));
+    CHECK(r.recognized && r.migrated_visibility && r.bad_values == 0);
+    CHECK(ls_settings_validate(&s, false) == 0);             /* nothing else to repair */
+    CHECK(s.island_visibility == LS_VIS_ALWAYS && s.version == LS_SETTINGS_VERSION);
+    ls_settings_defaults(&s);
+    r = ls_settings_from_ini(&s, hidden, strlen(hidden));
+    ls_settings_validate(&s, false);
+    CHECK(r.migrated_visibility && s.island_visibility == LS_VIS_HIDDEN);
+    CHECK(s.island_last_visible == LS_VIS_ALWAYS);          /* showing it again restores Always visible */
+    ls_settings_defaults(&s);
+    r = ls_settings_from_ini(&s, both, strlen(both));
+    ls_settings_validate(&s, false);
+    CHECK(!r.migrated_visibility && s.island_visibility == LS_VIS_SUGGESTIONS);   /* the new key wins */
+    CHECK(ls_visibility_from_legacy(true) == LS_VIS_ALWAYS && ls_visibility_from_legacy(false) == LS_VIS_HIDDEN);
+    /* the file written now carries the new key only */
+    char ini[4096];
+    CHECK(ls_settings_to_ini(&s, ini, sizeof ini) > 0);
+    CHECK(strstr(ini, "island_visibility=1") != NULL && strstr(ini, "show_island") == NULL);
+    CHECK(strstr(ini, "version=2") != NULL);
+    CHECK(strstr(ini, "language_feedback=1") && strstr(ini, "language_feedback_hidden=0") && strstr(ini, "hide_in_fullscreen=1"));
+    /* out-of-range modes are repaired */
+    s.island_visibility = 7; s.island_last_visible = LS_VIS_HIDDEN;
+    CHECK(ls_settings_validate(&s, false) > 0);
+    CHECK(s.island_visibility == LS_VIS_ALWAYS && s.island_last_visible == LS_VIS_ALWAYS);
+}
+
+TEST(visibility_toggle_keeps_the_preferred_mode) {
+    ls_settings s;
+    ls_settings_defaults(&s);
+    ls_settings_set_visibility(&s, LS_VIS_SUGGESTIONS);
+    ls_settings_toggle_visibility(&s);                       /* tray click / Ctrl+Alt+H */
+    CHECK(s.island_visibility == LS_VIS_HIDDEN && s.island_last_visible == LS_VIS_SUGGESTIONS);
+    CHECK(ls_settings_validate(&s, false) == 0);
+    ls_settings_toggle_visibility(&s);
+    CHECK(s.island_visibility == LS_VIS_SUGGESTIONS);        /* not flattened to Always visible */
+    ls_settings_set_visibility(&s, LS_VIS_ALWAYS);
+    ls_settings_toggle_visibility(&s);
+    ls_settings_toggle_visibility(&s);
+    CHECK(s.island_visibility == LS_VIS_ALWAYS);
+    ls_settings_set_visibility(&s, 9);                       /* invalid: ignored */
+    CHECK(s.island_visibility == LS_VIS_ALWAYS);
+    /* persisted across a save and load */
+    ls_settings_set_visibility(&s, LS_VIS_SUGGESTIONS);
+    ls_settings_toggle_visibility(&s);
+    char ini[4096];
+    size_t n = ls_settings_to_ini(&s, ini, sizeof ini);
+    ls_settings r;
+    ls_settings_defaults(&r);
+    ls_settings_from_ini(&r, ini, n);
+    CHECK(ls_settings_validate(&r, false) == 0);
+    CHECK(r.island_visibility == LS_VIS_HIDDEN && r.island_last_visible == LS_VIS_SUGGESTIONS);
+    ls_settings_toggle_visibility(&r);
+    CHECK(r.island_visibility == LS_VIS_SUGGESTIONS);
+    /* reset: defaults */
+    ls_settings_defaults(&r);
+    CHECK(r.island_visibility == LS_VIS_ALWAYS && r.lang_feedback && !r.lang_feedback_hidden && r.hide_fullscreen);
+    CHECK(!strcmp(ls_visibility_name(LS_VIS_SUGGESTIONS), "Suggestions only"));
+}
+
+static ls_presence presence(ls_visibility mode, bool fullscreen, bool notice, bool reveal, bool flash) {
+    ls_presence_input in = { mode, fullscreen, notice, reveal, flash };
+    return ls_presence_decide(&in);
+}
+
+TEST(presence_by_visibility_mode) {
+    ls_presence p = presence(LS_VIS_ALWAYS, false, false, false, false);
+    CHECK(p.window && p.indicator && p.hover && p.notices && p.smart && p.layout_feedback);
+    /* Suggestions only, nothing pending: no window at all (nothing invisible can take input), no hover polling */
+    p = presence(LS_VIS_SUGGESTIONS, false, false, false, false);
+    CHECK(!p.window && !p.indicator && !p.hover);
+    CHECK(p.smart && p.notices && p.layout_feedback);        /* observation follows the correction mode */
+    /* ... a suggestion: the surface, still no ordinary indicator or hover */
+    p = presence(LS_VIS_SUGGESTIONS, false, true, false, false);
+    CHECK(p.window && !p.indicator && !p.hover && p.notices);
+    /* ... a brief language display: the compact indicator, no hover */
+    p = presence(LS_VIS_SUGGESTIONS, false, false, false, true);
+    CHECK(p.window && p.indicator && !p.hover);
+    p = presence(LS_VIS_SUGGESTIONS, false, true, false, true);
+    CHECK(p.window && !p.indicator);                         /* a suggestion takes priority */
+    /* Hidden: nothing, smart suggestions suspended */
+    p = presence(LS_VIS_HIDDEN, false, true, false, true);
+    CHECK(!p.window && !p.indicator && !p.notices && !p.smart && !p.layout_feedback);
+    /* the Open Dynamic Island shortcut reveals the island in any mode, temporarily */
+    for (int m = 0; m < LS_VIS_COUNT; m++) {
+        p = presence((ls_visibility)m, false, false, true, false);
+        CHECK(p.window && p.indicator && p.hover);
+        CHECK(p.smart == (m != LS_VIS_HIDDEN));
+    }
+    /* invalid mode: treated as the default */
+    p = presence((ls_visibility)9, false, false, false, false);
+    CHECK(p.window && p.indicator);
+}
+
+TEST(presence_in_fullscreen) {
+    for (int m = 0; m < LS_VIS_COUNT; m++) {
+        ls_presence p = presence((ls_visibility)m, true, true, false, true);
+        CHECK(!p.window && !p.indicator && !p.hover && !p.notices && !p.smart && !p.layout_feedback);
+    }
+    /* an explicit reveal still works, but nothing is observed behind fullscreen content */
+    ls_presence p = presence(LS_VIS_ALWAYS, true, false, true, false);
+    CHECK(p.window && !p.smart);
+}
+
+static ls_fullscreen_probe probe_on(ls_recti mon, ls_recti work, ls_recti win, bool maximized, bool caption, int shell) {
+    ls_fullscreen_probe p;
+    memset(&p, 0, sizeof p);
+    p.has_window = true;
+    p.monitor = mon; p.work = work; p.window = win;
+    p.maximized = maximized; p.caption = caption; p.shell_state = shell;
+    return p;
+}
+
+TEST(fullscreen_detection_and_maximized_distinction) {
+    ls_recti mon = { 0, 0, 1920, 1080 }, work = { 0, 0, 1920, 1040 };
+    /* borderless fullscreen (browser video, player, game, presentation) */
+    ls_fullscreen_probe p = probe_on(mon, work, mon, false, false, LS_QUNS_BUSY);
+    CHECK(ls_fullscreen_detect(&p));
+    p.shell_state = LS_QUNS_ACCEPTS;                         /* geometry decides even when the shell disagrees */
+    CHECK(ls_fullscreen_detect(&p));
+    p.shell_state = LS_QUNS_UNKNOWN;                         /* the shell query failed */
+    CHECK(ls_fullscreen_detect(&p));
+    /* larger than the monitor (exclusive mode, borders off screen) */
+    p = probe_on(mon, work, (ls_recti){ -1, -1, 1921, 1081 }, false, false, LS_QUNS_D3D_FULLSCREEN);
+    CHECK(ls_fullscreen_detect(&p));
+    /* an ordinary maximized window: the work area plus its borders, not the taskbar */
+    p = probe_on(mon, work, (ls_recti){ -8, -8, 1928, 1048 }, true, true, LS_QUNS_ACCEPTS);
+    CHECK(!ls_fullscreen_detect(&p));
+    p.shell_state = LS_QUNS_BUSY;                            /* the shell alone never decides */
+    CHECK(!ls_fullscreen_detect(&p));
+    /* maximized with an auto-hidden taskbar covers the monitor: still a desktop window */
+    p = probe_on(mon, mon, (ls_recti){ -8, -8, 1928, 1088 }, true, true, LS_QUNS_ACCEPTS);
+    CHECK(!ls_fullscreen_detect(&p));
+    p.caption = false;                                       /* a maximized window with a custom title bar */
+    CHECK(!ls_fullscreen_detect(&p));
+    p.shell_state = LS_QUNS_BUSY;                            /* ... the shell confirms a fullscreen application */
+    CHECK(ls_fullscreen_detect(&p));
+    /* a captioned window sized over the monitor: only with the shell's confirmation */
+    p = probe_on(mon, work, mon, false, true, LS_QUNS_ACCEPTS);
+    CHECK(!ls_fullscreen_detect(&p));
+    p.shell_state = LS_QUNS_PRESENTATION;
+    CHECK(ls_fullscreen_detect(&p));
+    /* not covering: a large window, half a screen */
+    p = probe_on(mon, work, (ls_recti){ 0, 0, 1920, 1079 }, false, false, LS_QUNS_BUSY);
+    CHECK(!ls_fullscreen_detect(&p));
+    p = probe_on(mon, work, (ls_recti){ 0, 0, 960, 1080 }, false, false, LS_QUNS_BUSY);
+    CHECK(!ls_fullscreen_detect(&p));
+    /* the desktop, the taskbar, CSL itself and hidden windows are never fullscreen */
+    p = probe_on(mon, work, mon, false, false, LS_QUNS_BUSY);
+    p.shell = true;
+    CHECK(!ls_fullscreen_detect(&p));
+    p.shell = false; p.own = true;
+    CHECK(!ls_fullscreen_detect(&p));
+    p.own = false; p.cloaked = true;
+    CHECK(!ls_fullscreen_detect(&p));
+    /* detection failure: never hidden */
+    p = probe_on(mon, work, mon, false, false, LS_QUNS_BUSY);
+    p.has_window = false;
+    CHECK(!ls_fullscreen_detect(&p));
+    CHECK(!ls_fullscreen_detect(NULL));
+    p = probe_on((ls_recti){ 0, 0, 0, 0 }, work, mon, false, false, LS_QUNS_BUSY);
+    CHECK(!ls_fullscreen_detect(&p));
+    /* a second monitor at negative coordinates */
+    ls_recti left = { -2560, -200, 0, 1240 };
+    p = probe_on(left, left, left, false, false, LS_QUNS_ACCEPTS);
+    CHECK(ls_fullscreen_detect(&p));
+    p.window.right = -1;
+    CHECK(!ls_fullscreen_detect(&p));
+}
+
+TEST(fullscreen_enter_and_exit) {
+    ls_fullscreen_state st = { false };
+    CHECK(ls_fullscreen_update(&st, true, false) == LS_FS_SAME);
+    CHECK(ls_fullscreen_update(&st, true, true) == LS_FS_ENTER && st.active);
+    CHECK(ls_fullscreen_update(&st, true, true) == LS_FS_SAME);       /* polling: one transition */
+    CHECK(ls_fullscreen_update(&st, true, false) == LS_FS_EXIT && !st.active);
+    CHECK(ls_fullscreen_update(&st, false, true) == LS_FS_SAME && !st.active);   /* preference off: never */
+    CHECK(ls_fullscreen_update(&st, true, true) == LS_FS_ENTER);
+    CHECK(ls_fullscreen_update(&st, false, true) == LS_FS_EXIT);      /* turning it off ends suppression at once */
+    /* the saved visibility is not part of this state: fullscreen never rewrites it */
+    ls_settings s;
+    ls_settings_defaults(&s);
+    ls_settings_set_visibility(&s, LS_VIS_SUGGESTIONS);
+    ls_presence_input in = { (ls_visibility)s.island_visibility, true, false, false, false };
+    (void)ls_presence_decide(&in);
+    CHECK(s.island_visibility == LS_VIS_SUGGESTIONS);
+}
+
+static ls_langfb_action langfb(ls_langfb *st, uint32_t layout, ls_visibility mode, bool enabled, bool hidden_too, bool fs, bool busy) {
+    ls_langfb_input in = { layout, mode, enabled, hidden_too, fs, busy };
+    return ls_langfb_update(st, &in);
+}
+
+TEST(language_change_feedback) {
+    ls_langfb st;
+    memset(&st, 0, sizeof st);
+    const uint32_t EN = 0x04090409u, FA = 0x04290429u;
+    CHECK(langfb(&st, EN, LS_VIS_ALWAYS, true, false, false, false) == LS_LANGFB_NONE);       /* startup reading */
+    CHECK(langfb(&st, EN, LS_VIS_ALWAYS, true, false, false, false) == LS_LANGFB_NONE);       /* every poll: nothing */
+    CHECK(langfb(&st, 0, LS_VIS_ALWAYS, true, false, false, false) == LS_LANGFB_NONE);        /* unverified */
+    CHECK(langfb(&st, FA, LS_VIS_ALWAYS, true, false, false, false) == LS_LANGFB_EMPHASIZE);  /* a real change */
+    CHECK(langfb(&st, FA, LS_VIS_ALWAYS, true, false, false, false) == LS_LANGFB_NONE);       /* once */
+    CHECK(langfb(&st, EN, LS_VIS_ALWAYS, false, false, false, false) == LS_LANGFB_NONE);      /* setting off */
+    /* Suggestions only: strict by default, brief display when asked for */
+    CHECK(langfb(&st, FA, LS_VIS_SUGGESTIONS, true, false, false, false) == LS_LANGFB_NONE);
+    CHECK(langfb(&st, EN, LS_VIS_SUGGESTIONS, true, true, false, false) == LS_LANGFB_FLASH);
+    CHECK(langfb(&st, FA, LS_VIS_SUGGESTIONS, false, true, false, false) == LS_LANGFB_NONE);  /* subordinate to the main switch */
+    /* Hidden: never */
+    CHECK(langfb(&st, EN, LS_VIS_HIDDEN, true, true, false, false) == LS_LANGFB_NONE);
+    /* a correction, undo or CSL's own switch: no feedback, and no loop afterwards */
+    CHECK(langfb(&st, FA, LS_VIS_ALWAYS, true, false, false, true) == LS_LANGFB_NONE);
+    CHECK(langfb(&st, FA, LS_VIS_ALWAYS, true, false, false, false) == LS_LANGFB_NONE);
+    /* fullscreen: suppressed, and not replayed when it ends */
+    CHECK(langfb(&st, EN, LS_VIS_ALWAYS, true, false, true, false) == LS_LANGFB_NONE);
+    CHECK(langfb(&st, FA, LS_VIS_ALWAYS, true, false, true, false) == LS_LANGFB_NONE);
+    CHECK(langfb(&st, FA, LS_VIS_ALWAYS, true, false, false, false) == LS_LANGFB_NONE);
+    CHECK(langfb(&st, EN, LS_VIS_ALWAYS, true, false, false, false) == LS_LANGFB_EMPHASIZE);
+    CHECK_NEAR(LS_LANG_FEEDBACK_SECONDS, 0.8, 0.0001);
+}
+
+TEST(title_bar_theme_applies_to_every_new_window) {
+    /* one window: applied before it is shown, then only on a change */
+    ls_title_theme a = { false, false };
+    CHECK(ls_title_theme_needs_apply(&a, true));
+    CHECK(!ls_title_theme_needs_apply(&a, true));
+    CHECK(ls_title_theme_needs_apply(&a, false));
+    CHECK(ls_title_theme_needs_apply(&a, true));
+    /* reopening creates a new window, which needs the attribute again even
+     * though the theme did not change (the cause of the light title bar) */
+    ls_title_theme b = { false, false };
+    CHECK(ls_title_theme_needs_apply(&b, true));
+    ls_title_theme c = { false, false };
+    CHECK(ls_title_theme_needs_apply(&c, false));          /* light is applied explicitly too */
+}
+
 int main(void) {
     RUN(labels_single_language);
     RUN(labels_two_languages);
@@ -654,5 +953,15 @@ int main(void) {
     RUN(quiet_mode);
     RUN(contrast_text_choice);
     RUN(startup_command_quotes_paths_with_spaces);
+    RUN(compact_geometry_scales_and_keeps_labels_clear);
+    RUN(compact_geometry_at_every_dpi);
+    RUN(visibility_migration_from_version_1);
+    RUN(visibility_toggle_keeps_the_preferred_mode);
+    RUN(presence_by_visibility_mode);
+    RUN(presence_in_fullscreen);
+    RUN(fullscreen_detection_and_maximized_distinction);
+    RUN(fullscreen_enter_and_exit);
+    RUN(language_change_feedback);
+    RUN(title_bar_theme_applies_to_every_new_window);
     return TEST_SUMMARY();
 }

@@ -40,13 +40,21 @@ extern "C" {
 #define LS_ACTION_DIP         32.0f   /* settings button (square, round) */
 #define LS_ICON_DIP           18.0f
 
-/* idle (collapsed): the active language only */
-#define LS_COLLAPSED_WIDTH_DIP   68.0f
-#define LS_COLLAPSED_HEIGHT_DIP  26.0f
-#define LS_COLLAPSED_RADIUS_DIP  13.0f   /* lower corners: fully round */
-#define LS_COLLAPSED_INSET_DIP    3.0f   /* accent pill inset */
-#define LS_COLLAPSED_TEXT_PAD    10.0f   /* minimum space on each side of the label in the pill */
-#define LS_COLLAPSED_FONT_DIP    13.0f
+/* idle (collapsed): the active language only, as a compact semicircle that
+ * hangs from the top edge of the work area: a flat top, a round bottom (lower
+ * corner radius = height), filled with the Windows accent. Longer labels
+ * (EN-US) widen the flat part; the curve never cuts into the label. */
+#define LS_COLLAPSED_WIDTH_DIP   38.0f
+#define LS_COLLAPSED_HEIGHT_DIP  19.0f
+#define LS_COLLAPSED_RADIUS_DIP  19.0f   /* lower corners: a semicircle (2 x radius = width) */
+#define LS_COLLAPSED_INSET_DIP    0.0f   /* the accent is the indicator itself: no surrounding capsule */
+#define LS_COLLAPSED_TEXT_PAD     2.5f   /* minimum space between the label's cap box and the curve */
+#define LS_COLLAPSED_FONT_DIP    11.0f   /* Vazirmatn SemiBold */
+#define LS_COLLAPSED_LABEL_Y   0.46f     /* optical center of the label (cap box), fraction of the height
+                                          * from the flat top: a little above the box center, toward the
+                                          * semicircle's visual mass */
+#define LS_COLLAPSED_CAP_RATIO 0.70f     /* cap height / em assumed when the font gives none */
+#define LS_COLLAPSED_MIN_FILL  0.55f     /* accent fill opacity at 0% idle opacity: the label stays readable */
 
 /* timing (seconds), defaults of ls_interaction_config */
 #define LS_EXPAND_DURATION     0.18f     /* expand / collapse */
@@ -108,13 +116,22 @@ static inline float ls_scale_for_dpi(unsigned dpi) { return dpi ? (float)dpi / 9
 /* Rounds a DIP length to whole pixels at a scale, the same way CUI sizes its frame. */
 int ls_dip_to_px(float dip, float scale);
 
-/* The collapsed island for an active label of the given width. */
+/* The collapsed (idle) island for an active label of the given width. */
 typedef struct ls_collapsed {
     float width, height, radius;
-    ls_rectf pill;          /* accent pill, relative to the island */
+    ls_rectf pill;          /* accent fill, relative to the island (the whole compact shape) */
+    ls_rectf label;         /* box the label's cap height is centered in (center = optical center) */
 } ls_collapsed;
+/* label_width: measured at LS_COLLAPSED_FONT_DIP x scale; cap_height: the
+ * label font's cap height at that size (0: LS_COLLAPSED_CAP_RATIO is assumed).
+ * The width is LS_COLLAPSED_WIDTH_DIP, or more when the label's cap box would
+ * come closer than LS_COLLAPSED_TEXT_PAD to the round bottom. */
+void ls_compute_compact(float label_width, float cap_height, float scale, ls_collapsed *out);
 void ls_compute_collapsed(float active_label_width, ls_collapsed *out);
 void ls_compute_collapsed_ex(float active_label_width, float scale, ls_collapsed *out);
+/* Half the width of the island shape (square top, lower corners `radius`) at
+ * depth y below its top edge, for a shape w x h. */
+float ls_shape_half_width(float w, float h, float radius, float y);
 
 /* Is (x, y) inside a rectangle whose top corners are square and whose lower
  * corners have `radius`? (the island's shape, and its native window region) */
@@ -225,6 +242,114 @@ typedef enum ls_position { LS_POS_TOP_CENTER = 0, LS_POS_TOP_LEFT, LS_POS_TOP_RI
  * then anchors the island to that side of its canvas, see ls_view.align).
  * Never outside the work area; a window wider than it goes to its left edge. */
 void ls_place_ex(ls_recti work, int width_px, float scale, ls_position pos, int *x, int *y);
+
+/* ---- island visibility (Phase 05) ----
+ *
+ * The user's choice of what the island shows. Independent of the correction
+ * mode: Smart Suggestions still need Smart correction on. Temporary reveals
+ * (the Open Dynamic Island shortcut, a brief language-change display) and
+ * fullscreen suppression never change the saved choice. */
+typedef enum ls_visibility {
+    LS_VIS_ALWAYS = 0,       /* compact indicator, expanded selector, suggestions (default) */
+    LS_VIS_SUGGESTIONS,      /* nothing during normal use; correction surfaces when there is one */
+    LS_VIS_HIDDEN,           /* nothing; Smart Suggestions suspended */
+    LS_VIS_COUNT
+} ls_visibility;
+
+const char *ls_visibility_name(int mode);
+/* The visible mode a toggle (tray click, visibility shortcut) goes back to
+ * from Hidden: `last` when it is a visible mode, else Always visible. */
+ls_visibility ls_visibility_restore_target(int last);
+
+/* What the overlay may do right now, decided from the mode and the moment. */
+typedef struct ls_presence_input {
+    ls_visibility mode;
+    bool fullscreen;         /* a fullscreen application is in front and Hide in fullscreen is on */
+    bool notice;             /* a correction surface (suggestion or result) is pending */
+    bool reveal;             /* the Open Dynamic Island shortcut revealed the island (until it closes) */
+    bool flash;              /* Suggestions only: a brief language-change display is running */
+} ls_presence_input;
+
+typedef struct ls_presence {
+    bool window;             /* the overlay window is shown at all (else hidden: no region, no input) */
+    bool indicator;          /* the ordinary language indicator is drawn */
+    bool hover;              /* pointer activation (hover) is possible: pointer polling runs */
+    bool notices;            /* correction surfaces may be presented */
+    bool smart;              /* smart observation may run (when Smart correction is on) */
+    bool layout_feedback;    /* verified layout changes may be shown */
+} ls_presence;
+
+ls_presence ls_presence_decide(const ls_presence_input *in);
+
+/* ---- fullscreen awareness (Phase 05) ----
+ *
+ * Geometry decides; the shell's notification state only confirms. A window
+ * is fullscreen when it covers its whole monitor (not just the work area) and
+ * it is not an ordinary captioned window that happens to be maximized (a
+ * maximized window covers the monitor only with an auto-hidden taskbar). The
+ * desktop, the taskbar and CSL's own windows are never fullscreen. */
+typedef enum ls_shell_state {   /* SHQueryUserNotificationState (QUNS_*) values */
+    LS_QUNS_UNKNOWN = 0, LS_QUNS_NOT_PRESENT = 1, LS_QUNS_BUSY = 2, LS_QUNS_D3D_FULLSCREEN = 3,
+    LS_QUNS_PRESENTATION = 4, LS_QUNS_ACCEPTS = 5, LS_QUNS_QUIET_TIME = 6, LS_QUNS_APP = 7
+} ls_shell_state;
+
+typedef struct ls_fullscreen_probe {
+    bool has_window;         /* a foreground window was read (rects valid) */
+    bool shell;              /* desktop, taskbar or another shell surface */
+    bool own;                /* one of CSL's windows */
+    bool cloaked;            /* minimized, invisible or cloaked */
+    ls_recti window;         /* foreground window rectangle (px) */
+    ls_recti monitor;        /* its monitor (px) */
+    ls_recti work;           /* that monitor's work area (px) */
+    bool maximized;          /* IsZoomed */
+    bool caption;            /* WS_CAPTION */
+    int shell_state;         /* ls_shell_state; LS_QUNS_UNKNOWN when the query failed */
+} ls_fullscreen_probe;
+
+bool ls_fullscreen_detect(const ls_fullscreen_probe *p);
+
+typedef enum ls_fs_change { LS_FS_SAME = 0, LS_FS_ENTER, LS_FS_EXIT } ls_fs_change;
+typedef struct ls_fullscreen_state { bool active; } ls_fullscreen_state;
+/* Follows detection; disabling the preference always ends fullscreen
+ * suppression. Returns the transition to act on. */
+ls_fs_change ls_fullscreen_update(ls_fullscreen_state *s, bool enabled, bool detected);
+
+/* ---- language change feedback (Phase 05) ---- */
+
+#define LS_LANG_FEEDBACK_SECONDS 0.8f
+
+typedef struct ls_langfb {
+    bool known;              /* a verified layout has been seen */
+    uint32_t layout;         /* last verified layout (HKL bits) */
+} ls_langfb;
+
+typedef struct ls_langfb_input {
+    uint32_t layout;         /* the verified active layout now, 0 when unknown */
+    ls_visibility mode;
+    bool enabled;            /* Language change feedback */
+    bool when_hidden;        /* Briefly show language changes when the indicator is hidden */
+    bool fullscreen;         /* fullscreen suppression is active */
+    bool busy;               /* a correction, undo or switch of CSL's own is running, a correction
+                              * surface is shown, or the island is open */
+} ls_langfb_input;
+
+typedef enum ls_langfb_action {
+    LS_LANGFB_NONE = 0,      /* nothing changed, or nothing to show */
+    LS_LANGFB_EMPHASIZE,     /* Always visible: emphasize the compact indicator briefly */
+    LS_LANGFB_FLASH          /* Suggestions only: show the compact indicator briefly, click-through */
+} ls_langfb_action;
+
+/* Called with every verified reading (polls included). Acts once per actual
+ * change: repeated readings of the same layout, the first reading and changes
+ * while suppressed are recorded without feedback (nothing is replayed later). */
+ls_langfb_action ls_langfb_update(ls_langfb *s, const ls_langfb_input *in);
+
+/* ---- native title bar theme (settings window) ---- */
+
+/* Per window: whether the dark title bar attribute must be (re)applied.
+ * A new window always applies it, before it is first shown. */
+typedef struct ls_title_theme { bool applied; bool dark; } ls_title_theme;
+bool ls_title_theme_needs_apply(ls_title_theme *t, bool dark);
 
 /* ---- color ---- */
 
