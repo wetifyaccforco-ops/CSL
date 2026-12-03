@@ -342,7 +342,7 @@ TEST(switch_foreground_app_and_keep_typing) {
     pump(100);
     ls_kb_target t = ls_kb_query();
     /* the child focuses its edit control right after it is shown: wait for that, not for a fixed time */
-    for (int i = 0; i < 50 && t.valid && t.top == c.hwnd && t.focus == c.hwnd; i++) { pump(20); t = ls_kb_query(); }
+    for (int i = 0; i < 50 && (!t.valid || t.focus == c.hwnd || !t.focus); i++) { pump(20); t = ls_kb_query(); }
     CHECK(t.valid);
     CHECK(t.top == c.hwnd);
     CHECK(t.process == c.pi.dwProcessId);
@@ -1554,6 +1554,10 @@ static void continuation_in(const wchar_t *mode, const char *name, HWND ov) {
         printf("    %-14s NOT RUN (the control class could not be created here)\n", name); g_not_run++; stop_child(&c); return;
     }
     if (!make_foreground(c.hwnd)) { printf("    %-14s NOT RUN (no foreground)\n", name); g_not_run++; stop_child(&c); return; }
+    {   /* the child focuses its edit control after it is shown: wait for that (bounded), not for a fixed time */
+        ls_kb_target t = ls_kb_query();
+        for (int i = 0; i < 50 && (!t.valid || t.focus == c.hwnd || !t.focus); i++) { pump(20); t = ls_kb_query(); }
+    }
     wchar_t buf[512];
     int s, e;
     {   /* the same transaction in this process, for its reason when it declines */
