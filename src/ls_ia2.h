@@ -20,6 +20,8 @@
 
 #include "ls_win.h"
 
+#include <ole2.h>
+#include <oleauto.h>
 #include <uiautomationclient.h>
 
 #define LS_IA2_EMBED 0xFFFC   /* an embedded object in hypertext: never read as text */
