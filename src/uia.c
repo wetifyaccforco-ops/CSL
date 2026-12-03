@@ -233,27 +233,25 @@ static bool ls__open(const ls_editor *e, ls__ctx *x) {
     memset(x, 0, sizeof *x);
     if (!W.uia || e->kind != LS_EDITOR_UIA || e->rid_len <= 0) { LS__FAIL(1); return false; }
     if (!ls__same_window(e)) {
-        /* Gecko reports no foreground window or no focused child for a moment while
-         * it handles typed input (run 47209704476: fail 4, extra 1, during a
-         * replacement in Firefox). A real change of window persists: a bounded
-         * wait (at most 150 ms) for the same window again, and the element is
-         * still verified by its runtime id below. */
-        ULONGLONG t0 = GetTickCount64();
-        int looks = 1;
-        bool same = false;
-        while (!same && GetTickCount64() - t0 < 150) {
-            Sleep(15);
-            looks++;
-            same = ls__same_window(e);
+        /* which part changed (diagnostics): 1 the foreground window, 2 the focused
+         * child window; for 1, whose window took the foreground (run 47222260746: a
+         * bounded wait did not help, it stays for longer than 150 ms in Firefox):
+         * 10 none, 20 another process, 30 the editor's process, 40 this process;
+         * then 1 when it is a popup window, 2 when it does not activate */
+        HWND fg = GetForegroundWindow();
+        int who = 0;
+        if (fg != e->top) {
+            DWORD pid = 0, epid = 0;
+            GetWindowThreadProcessId(fg, &pid);
+            GetWindowThreadProcessId(e->top, &epid);
+            LONG_PTR st = fg ? GetWindowLongPtrW(fg, GWL_STYLE) : 0, ex = fg ? GetWindowLongPtrW(fg, GWL_EXSTYLE) : 0;
+            who = !fg ? 10 : pid == GetCurrentProcessId() ? 40 : pid == epid ? 30 : 20;
+            if (st & WS_POPUP) who += 1;
+            if (ex & WS_EX_NOACTIVATE) who += 2;
         }
-        if (!same) {
-            /* which part changed (diagnostics): 1 the foreground window (10 none),
-             * 2 the focused child window; then the number of looks */
-            HWND fg = GetForegroundWindow();
-            W.fail_extra = (fg != e->top ? (fg ? 1 : 10) : 2) * 100 + (looks > 99 ? 99 : looks);
-            LS__FAIL(4);
-            return false;
-        }
+        W.fail_extra = fg != e->top ? 1000 + who : 2;
+        LS__FAIL(4);
+        return false;
     }
     if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &x->el)) || !x->el) { LS__FAIL(2); return false; }
     int rid[LS_UIA_RID_MAX];
@@ -1234,7 +1232,9 @@ static ls_replace_status ls__ia2_op_replace(void) {
             }
             if (GetTickCount64() - t0 > LS__TYPED_MS) {
                 /* units read around the new text, and the editor's length after (and expected) */
-                W.fail_extra = (n < 0 ? 999 : n % 1000) * 1000000 + (last_t2 < 0 ? 999 : last_t2 % 1000) * 1000 + (total + wn - x->len) % 1000;
+                /* (when the last read failed at the window check, its detail is kept) */
+                if (n >= 0 || W.fail_at != 4)
+                    W.fail_extra = (n < 0 ? 999 : n % 1000) * 1000000 + (last_t2 < 0 ? 999 : last_t2 % 1000) * 1000 + (total + wn - x->len) % 1000;
                 LS__FAIL(90);
                 break;
             }
