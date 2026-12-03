@@ -175,14 +175,19 @@ function WaitText($pattern, $sec, [switch]$Not) {
 # whichever sign-in screen is showing (Start Messaging, QR code) -> phone number
 # screen; leaving Settings may return to the start screen
 function Clip($t) { $t = ($t -replace '\s+', ' '); $t.Substring(0, [Math]::Min(400, $t.Length)) }
+function ToPhone {
 for ($hop = 0; $hop -lt 5 -and -not (WaitText 'Your Phone Number' 1); $hop++) {
-    $link = Find '^Log in using phone number$' $null
-    $start = Find '^Start Messaging$' 'Button'
-    if ($link) { Log 'QR screen: Log in using phone number'; Invoke-El $link }
-    elseif ($start) { Log 'start screen: Start Messaging'; Invoke-El $start }
-    else { Log 'no sign-in link found; pressing Enter'; Keys '{ENTER}' }
-    WaitText 'Your Phone Number|Log in using phone number' 4 | Out-Null
+        $link = Find '^Log in using phone number$' $null
+        $start = Find '^Start Messaging$' 'Button'
+        $back = Find '^Go back$' $null
+        if ((((Text) -join ' | ') -match 'activation code|invalid code|password') -and $back) { Log 'code screen: Go back'; Invoke-El $back }
+        elseif ($link) { Log 'QR screen: Log in using phone number'; Invoke-El $link }
+        elseif ($start) { Log 'start screen: Start Messaging'; Invoke-El $start }
+        else { Log 'no sign-in link found; pressing Enter'; Keys '{ENTER}' }
+        WaitText 'Your Phone Number|Log in using phone number' 4 | Out-Null
+    }
 }
+ToPhone
 if (-not (WaitText 'Your Phone Number' 6)) {
     Step '6-phone'
     Finish ("BLOCKED the phone number screen was not reached (window names: {0})" -f (Clip ((Text) -join ' | ')))
@@ -194,30 +199,28 @@ $ready = $false
 $why = ''
 while (-not $ready -and $tries -lt 3) {
     $tries++
-    $dc = 2
+    if ($tries -gt 1) { ToPhone }
+    # data centres 2, 1, 3 in turn (test DCs are 1-3)
+    $dc = @(2, 1, 3)[$tries - 1]
     $num = '{0:D4}' -f (Get-Random -Minimum 1000 -Maximum 9999)
     $full = "99966$dc$num"
     $code = Find '^Country code$' 'Edit'
     $phone = Find '^Phone number$' 'Edit'
     Log ("try {0}: number +{1}; fields: country code {2}, phone {3}" -f $tries, $full, [bool]$code, [bool]$phone)
     if (-not $code -or -not $phone) { $why = 'the phone number fields were not found'; break }
-    # whole number into the country code field: Telegram moves the digits past
-    # the longest known code into the phone field itself
-    Invoke-El $code; try { $code.SetFocus() } catch { }
-    Keys '^a{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}'
-    Keys $full
-    $got = ((Val $code) + (Val $phone)) -replace '[^0-9]', ''
-    Log ("fields now: country code '{0}', phone '{1}'" -f (Val $code), (Val $phone))
-    if ($got -ne $full) {
-        # fall back: test country code 999 typed alone, the rest in the phone field
+    # country code 999 typed alone, the rest in the phone field (run 47218358507: the
+    # whole number typed into the country code field left the code empty, and the code
+    # 22222 was then refused)
+    $got = ''
+    if ($true) {
         Invoke-El $code; try { $code.SetFocus() } catch { }
         Keys '^a{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}'
         Keys '999'
+        # (no Backspace here: on an empty phone field it steps back into the country code)
         Invoke-El $phone; try { $phone.SetFocus() } catch { }
-        Keys '^a{BACKSPACE}'
         Keys "66$dc$num"
         $got = ((Val $code) + (Val $phone)) -replace '[^0-9]', ''
-        Log ("fields after the fallback: country code '{0}', phone '{1}'" -f (Val $code), (Val $phone))
+        Log ("fields: country code '{0}', phone '{1}'" -f (Val $code), (Val $phone))
     }
     Step "7-number-$tries"
     if ($got -ne $full) { $why = "the number could not be entered (fields read '$got')"; break }
