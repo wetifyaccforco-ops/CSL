@@ -622,7 +622,10 @@ TEST(real_app_lifecycle_and_measurements) {
         /* external change while idle: the island shows FA and stays idle */
         ls_kb_request(c.hwnd, g_fa);
         wait_layout(c.pi.dwThreadId, g_fa, 1000, NULL);
-        pump(600);
+        pump(250);
+        SHOT("app-language-change-feedback-fa");   /* inside the 800 ms emphasis */
+        CHECK(WindowFromPoint(top_mid) != ov);      /* the emphasis never takes input */
+        pump(1000);
         SHOT("app-idle-fa");
         CHECK(WindowFromPoint(top_mid) != ov);
         ls_kb_request(c.hwnd, g_en);
@@ -1890,11 +1893,18 @@ TEST(visibility_modes_reveal_and_migration) {
         HWND hit = WindowFromPoint(top);
         printf("    Suggestions only: overlay visible %d, window at the top center is the overlay: %d\n", ov ? IsWindowVisible(ov) : -1, hit == ov);
         CHECK(hit != ov);                                            /* nothing there can take input */
+        save_screen("app-suggestions-only-no-indicator", top.x - 150, mi.rcWork.top, 300, 80);
         /* 2. the Open Dynamic Island shortcut reveals it, then the mode returns */
         make_foreground(c.hwnd);
         send_hotkey('I');
         CHECK(wait_visible(ov, true, 1500));
         printf("    Ctrl+Alt+I revealed the island: %s\n", ov && IsWindowVisible(ov) ? "yes" : "no");
+        if (ov) {
+            pump(400);
+            RECT orr;
+            GetWindowRect(ov, &orr);
+            save_screen("app-suggestions-only-reveal", orr.left - 24, orr.top, orr.right - orr.left + 48, (orr.bottom - orr.top) + 16);
+        }
         CHECK(wait_visible(ov, false, (DWORD)(LS_SHORTCUT_GRACE * 1000) + 3000));   /* never pointed at: closes, hides */
         printf("    after the reveal: overlay visible %d\n", ov ? IsWindowVisible(ov) : -1);
         CHECK(GetForegroundWindow() == c.hwnd);
@@ -1908,6 +1918,62 @@ TEST(visibility_modes_reveal_and_migration) {
         pump(900);
         CHECK(ini_read(text, sizeof text, &len) && strstr(text, "island_visibility=1"));
         CHECK(ov && !IsWindowVisible(ov));
+        /* the General page shows Suggestions only as the chosen mode */
+        HWND tray = tray_of(pi.dwProcessId);
+        PostMessageW(tray, LS_WM_SETTINGS, 0, 0);
+        HWND sw = NULL;
+        for (int i = 0; i < 300 && !sw; i++) { sw = find_settings_of(pi.dwProcessId, NULL); if (!sw) pump(10); }
+        CHECK(sw != NULL);
+        if (sw) {
+            PostMessageW(tray, LS_WM_SETTINGS_PAGE, 0, 0);          /* General */
+            pump(500);
+            RECT swr;
+            GetWindowRect(sw, &swr);
+            save_screen("settings-general-suggestions-only", swr.left, swr.top, swr.right - swr.left, swr.bottom - swr.top);
+            PostMessageW(sw, WM_CLOSE, 0, 0);
+            pump(400);
+        }
+        CHECK(ov && !IsWindowVisible(ov));                           /* settings never brings the indicator back */
+        quit_app(&pi);
+    } else CHECK(!"LangSwitch.exe did not start");
+    /* 3b. Suggestions only with smart suggestions: a suggestion grows from the
+     * top edge although the indicator is hidden, and the window goes again */
+    ls_settings_defaults(&st);
+    ls_settings_set_visibility(&st, LS_VIS_SUGGESTIONS);
+    st.smart_mode = 1;
+    ini_with(&st);
+    make_foreground(c.hwnd);
+    ls_kb_request(c.hwnd, g_en);
+    wait_layout(c.pi.dwThreadId, g_en, 1000, NULL);
+    if (launch_app(&pi)) {
+        HWND ov = overlay_window(&pi);
+        CHECK(ov != NULL);
+        pump(800);
+        CHECK(ov && !IsWindowVisible(ov));
+        make_foreground(c.hwnd);
+        SendMessageW(GetDlgItem(c.hwnd, 1), WM_SETTEXT, 0, (LPARAM)L"");
+        type_text(L"sghl lk nhvl thvsd ld k,dsl ");
+        bool shown = wait_visible(ov, true, 2500);
+        pump(600);
+        RECT box = { 0, 0, 0, 0 };
+        bool tall = ov && island_box(ov, &box) && box.bottom - box.top > 60;
+        printf("    Suggestions only, smart suggestion: window shown %s, surface %s\n", shown ? "yes" : "NO", tall ? "open" : "NOT OPEN");
+        CHECK(shown && tall);
+        if (ov) {
+            RECT orr;
+            GetWindowRect(ov, &orr);
+            save_screen("app-suggestions-only-suggestion", orr.left - 100, orr.top, orr.right - orr.left + 200, 170);
+        }
+        wchar_t buf[512];
+        SendMessageW(GetDlgItem(c.hwnd, 1), WM_GETTEXT, 512, (LPARAM)buf);
+        CHECK(!wcscmp(buf, L"sghl lk nhvl thvsd ld k,dsl "));    /* a suggestion never edits on its own */
+        if (tall) {
+            click_at(box.right - 137, box.bottom - 26);              /* Dismiss (96 DPI on the runner) */
+            bool gone = wait_visible(ov, false, 3000);
+            printf("    after Dismiss: window hidden %s\n", gone ? "yes" : "NO");
+            CHECK(gone);
+        }
+        SetCursorPos(50, 700);
         quit_app(&pi);
     } else CHECK(!"LangSwitch.exe did not start");
     /* 4. a version 1 file: show_island=0 becomes Hidden, and the file is rewritten */
@@ -2036,6 +2102,7 @@ TEST(fullscreen_hides_and_restores_maximized_does_not) {
         CHECK(hidden);
         POINT top = { (m.left + m.right) / 2, m.top + 3 };
         CHECK(WindowFromPoint(top) == fs);                           /* nothing of CSL over the content */
+        save_screen("app-fullscreen-suppressed", top.x - 150, m.top, 300, 80);
         /* the saved mode is untouched */
         static char text[16384];
         DWORD len = 0;
@@ -2049,6 +2116,8 @@ TEST(fullscreen_hides_and_restores_maximized_does_not) {
         bool back = wait_visible(ov, true, 3000);
         printf("    fullscreen ended: overlay back %s after %.0f ms\n", back ? "yes" : "NO", now_ms() - t0);
         CHECK(back);
+        pump(300);
+        save_screen("app-fullscreen-restored", (m.left + m.right) / 2 - 150, mi.rcWork.top, 300, 80);
     }
     if (fs) DestroyWindow(fs);
     DestroyWindow(mx);
