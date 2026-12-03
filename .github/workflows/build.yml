@@ -42,6 +42,15 @@ jobs:
           python -m pip install --disable-pip-version-check --no-input PySide6-Essentials==6.8.1
           python -c "import PySide6, PySide6.QtCore as c; print('PySide6', PySide6.__version__, 'Qt', c.qVersion())"
 
+      - name: Electron runtime (Electron test fixture only)
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "electron"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          npm install --prefix $d --no-audit --no-fund --loglevel=error electron@33.2.1
+          $exe = Join-Path $d "node_modules/electron/dist/electron.exe"
+          if (Test-Path $exe) { "CSL_ELECTRON=$exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV; "Electron: $exe" } else { "Electron was not installed" }
+
       - name: Run tests
         shell: pwsh
         run: |

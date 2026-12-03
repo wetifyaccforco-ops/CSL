@@ -284,6 +284,7 @@ typedef struct browser {
     wchar_t profile[MAX_PATH];
     PROCESS_INFORMATION pi;    /* the first (browser) process */
     bool found;
+    bool electron;             /* an Electron app window: exe <fixtures>/electron_main.js <url> */
     bool gecko;                /* Firefox: -profile/-new-window instead of Chromium's flags */
     bool app;                  /* a desktop fixture program (Qt, WinForms, WPF): exe runs args + fixture arguments */
     wchar_t args[2 * MAX_PATH];
@@ -379,7 +380,9 @@ static HWND open_fixture(browser *b, const char *kind, const wchar_t *text, int 
     for (wchar_t *p = path; *p; p++) if (*p == L'\\') *p = L'/';
     if (s >= 0) swprintf(url, 4096, L"file:///%s?k=%s&t=%d&v=%s&s=%d&e=%d", path, k, tag, v, s, e);
     else swprintf(url, 4096, L"file:///%s?k=%s&t=%d&v=%s", path, k, tag, v);
-    if (b->gecko)
+    if (b->electron)
+        swprintf(cmd, 8192, L"\"%s\" \"%s\\electron_main.js\" --user-data-dir=\"%s\" \"%s\"", b->exe, g_fixdir, b->profile, url);
+    else if (b->gecko)
         swprintf(cmd, 8192, L"\"%s\" -profile \"%s\" -new-window \"%s\"", b->exe, b->profile, url);
     else swprintf(cmd, 8192,
              L"\"%s\" --user-data-dir=\"%s\" --no-first-run --no-default-browser-check --disable-sync --disable-extensions "
@@ -391,7 +394,8 @@ static HWND open_fixture(browser *b, const char *kind, const wchar_t *text, int 
     PROCESS_INFORMATION pi;
     if (!CreateProcessW(b->exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return NULL;
     CloseHandle(pi.hThread);
-    if (!b->pi.hProcess) b->pi = pi;           /* the browser process stays for later windows */
+    if (b->electron) app_track(pi.hProcess);   /* one Electron process per window */
+    else if (!b->pi.hProcess) b->pi = pi;       /* the browser process stays for later windows */
     else CloseHandle(pi.hProcess);
     AllowSetForegroundWindow(ASFW_ANY);
     wchar_t prefix[64];
@@ -1178,11 +1182,11 @@ static void idle_with_browser(browser *b) {
     close_fixture(w);
 }
 
-static bool g_desktop, g_firefox_m;
+static bool g_desktop, g_firefox_m, g_electron_m;
 static void write_matrix(void) {
     char path[MAX_PATH];
     FILE *f = NULL;
-    if (g_out) { snprintf(path, sizeof path, "%s\\%s-compatibility-matrix.md", g_out, g_desktop ? "desktop" : g_firefox_m ? "firefox" : "browser"); f = fopen(path, "wb"); }
+    if (g_out) { snprintf(path, sizeof path, "%s\\%s-compatibility-matrix.md", g_out, g_desktop ? "desktop" : g_firefox_m ? "firefox" : g_electron_m ? "electron" : "browser"); f = fopen(path, "wb"); }
     if (g_desktop) printf("\n  Desktop compatibility matrix (representative fixtures; real applications such as Telegram Desktop are NOT RUN here)\n");
     else printf("\n  Browser compatibility matrix (local fixtures; real authenticated sites are NOT RUN here)\n");
     if (f && g_desktop) {
@@ -1298,6 +1302,36 @@ static int firefox_main(void) {
     return TEST_SUMMARY();
 }
 
+static bool g_electron;
+
+/* Electron: the browser cases in an Electron BrowserWindow. The Electron
+ * runtime comes from the CSL_ELECTRON environment variable (CI installs the
+ * npm package for the test only); without it the pass is NOT RUN. */
+static int electron_main(void) {
+    static browser el;
+    memset(&el, 0, sizeof el);
+    el.name = "Electron";
+    el.electron = true;
+    DWORD n = GetEnvironmentVariableW(L"CSL_ELECTRON", el.exe, MAX_PATH);
+    el.found = n > 0 && n < MAX_PATH && GetFileAttributesW(el.exe) != INVALID_FILE_ATTRIBUTES;
+    printf("Electron: %ls\n", el.found ? el.exe : L"(CSL_ELECTRON not set)");
+    if (!el.found) { NOT_RUN("Electron is not installed (CSL_ELECTRON)"); printf("\n%d not run\n", g_not_run); return 77; }
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    swprintf(el.profile, MAX_PATH, L"%scsl-fx-electron", tmp);
+    if (!csl_start()) { fprintf(stderr, "LangSwitch.exe did not start\n"); csl_stop(); return 1; }
+    printf("LangSwitch.exe started (Smart Suggestions on)\n");
+    pump(800);
+    run_browser(&el, true);
+    app_end_all();
+    print_latency();
+    write_matrix();
+    csl_stop();
+    printf("\n%d not run\n", g_not_run);
+    printf("check accounting: %d run + %d blocked = %d planned\n", ls_t_run, g_blocked, ls_t_run + g_blocked);
+    return TEST_SUMMARY();
+}
+
 static int desktop_main(void) {
     static browser qt, wf, wpf;
     memset(&qt, 0, sizeof qt); memset(&wf, 0, sizeof wf); memset(&wpf, 0, sizeof wpf);
@@ -1372,6 +1406,7 @@ int wmain(int argc, wchar_t **argv) {
     if (argc < 4) { fprintf(stderr, "usage: test_browser <LangSwitch.exe> <fixtures dir> <evidence dir> [desktop]\n"); return 2; }
     g_desktop = argc > 4 && !wcscmp(argv[4], L"desktop");
     g_firefox = g_firefox_m = argc > 4 && !wcscmp(argv[4], L"firefox");
+    g_electron = g_electron_m = argc > 4 && !wcscmp(argv[4], L"electron");
     g_app = argv[1];
     g_fixdir = argv[2];
     WideCharToMultiByte(CP_UTF8, 0, argv[3], -1, out, MAX_PATH, NULL, NULL);
@@ -1382,6 +1417,7 @@ int wmain(int argc, wchar_t **argv) {
 
     if (g_desktop) return desktop_main();
     if (g_firefox) return firefox_main();
+    if (g_electron) return electron_main();
 
     browser chrome = { "Chrome", L"chrome.exe" }, edge = { "Edge", L"msedge.exe" }, chrome_forced = { "Chrome", L"chrome.exe" };
     chrome.found = app_path(L"chrome.exe", chrome.exe);

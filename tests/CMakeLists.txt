@@ -48,6 +48,10 @@ if(WIN32)
     # Firefox (Gecko), when installed: the browser cases in a fresh profile.
     add_test(NAME firefox COMMAND test_browser $<TARGET_FILE:LangSwitch> ${PROJECT_SOURCE_DIR}/tests/fixtures ${CMAKE_BINARY_DIR}/native-evidence firefox)
     set_tests_properties(firefox PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
+
+    # Electron (CSL_ELECTRON = electron.exe), when installed: the browser cases in an Electron window.
+    add_test(NAME electron COMMAND test_browser $<TARGET_FILE:LangSwitch> ${PROJECT_SOURCE_DIR}/tests/fixtures ${CMAKE_BINARY_DIR}/native-evidence electron)
+    set_tests_properties(electron PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
 endif()
 
 if(WIN32)
