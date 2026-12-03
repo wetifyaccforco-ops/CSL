@@ -22,7 +22,15 @@ typedef enum ls_settings_page {
     LS_PAGE_SHORTCUTS, LS_PAGE_APPLICATIONS, LS_PAGE_ABOUT, LS_PAGE_COUNT
 } ls_settings_page;
 
-typedef enum ls_app_support { LS_APP_UNKNOWN = 0, LS_APP_SUPPORTED, LS_APP_UNSUPPORTED } ls_app_support;
+/* What the focused editor of the last application supports (its capability
+ * tier, docs/editor-compatibility.md). SUPPORTED is full support (Tier A). */
+typedef enum ls_app_support {
+    LS_APP_UNKNOWN = 0, LS_APP_SUPPORTED, LS_APP_UNSUPPORTED,
+    LS_APP_SUGGEST,        /* Tier B: manual correction and Smart Suggestions */
+    LS_APP_MANUAL,         /* Tier C: manual correction only (code, terminal) */
+    LS_APP_PROTECTED,      /* a password or other sensitive field */
+    LS_APP_RESTRICTED      /* elevated or otherwise inaccessible */
+} ls_app_support;
 
 /* Facts the host reads from Windows; the page only shows them. */
 typedef struct ls_settings_info {
@@ -39,6 +47,7 @@ typedef struct ls_settings_info {
     bool auto_allowed;                    /* Automatic passed its accuracy gate (false today) */
     const char *foreground_app;           /* last application in front of CSL ("notepad.exe"), or NULL */
     ls_app_support foreground_support;
+    const char *foreground_editor;        /* the editor type behind that status ("Chromium web editor"), or NULL */
     const char *shortcut_problem[LS_SC_COUNT];   /* registration failure for an action, or NULL */
     const char *quiet_until_text;         /* "14:30" for a timed pause */
     const char *version, *commit, *platform;

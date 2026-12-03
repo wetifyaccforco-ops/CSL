@@ -913,8 +913,58 @@ TEST(title_bar_theme_applies_to_every_new_window) {
     CHECK(ls_title_theme_needs_apply(&c, false));          /* light is applied explicitly too */
 }
 
+/* UI Automation positions: clusters as providers count characters */
+TEST(text_clusters_match_user_perceived_characters) {
+    static const uint16_t ascii[] = { 'a', 'b', 'c' };
+    CHECK(ls_u16_cluster_count(ascii, 3) == 3);
+    static const uint16_t crlf[] = { 'a', '\r', '\n', 'b', '\n', '\n' };
+    CHECK(ls_u16_cluster_count(crlf, 6) == 5);                  /* CR LF is one, two LFs are two */
+    /* می‌نویسم: the zero-width non-joiner belongs to the letter before it */
+    static const uint16_t fa[] = { 0x0645, 0x06CC, 0x200C, 0x0646, 0x0648, 0x06CC, 0x0633, 0x0645 };
+    CHECK(ls_u16_cluster_count(fa, 8) == 7);
+    CHECK(ls_u16_cluster_next(fa, 8, 1) == 3);
+    static const uint16_t mark[] = { 'e', 0x0301, 0x0628, 0x064E, ' ' };
+    CHECK(ls_u16_cluster_count(mark, 5) == 3);
+    static const uint16_t emoji[] = { 0xD83D, 0xDE00, 'x' };      /* U+1F600 then x */
+    CHECK(ls_u16_cluster_count(emoji, 3) == 2);
+    /* family: man ZWJ woman ZWJ girl */
+    static const uint16_t fam[] = { 0xD83D, 0xDC68, 0x200D, 0xD83D, 0xDC69, 0x200D, 0xD83D, 0xDC67 };
+    CHECK(ls_u16_cluster_count(fam, 8) == 1);
+    static const uint16_t flag[] = { 0xD83C, 0xDDEE, 0xD83C, 0xDDF7, 'a' };   /* IR flag, a */
+    CHECK(ls_u16_cluster_count(flag, 5) == 2);
+    static const uint16_t thumbs[] = { 0xD83D, 0xDC4D, 0xD83C, 0xDFFD };       /* thumbs up, medium skin tone */
+    CHECK(ls_u16_cluster_count(thumbs, 4) == 1);
+    static const uint16_t lone[] = { 0xD83D, 'a' };                            /* unpaired surrogate */
+    CHECK(ls_u16_cluster_count(lone, 2) == 2);
+    CHECK(ls_u16_cluster_count(ascii, 0) == 0);
+}
+
+/* The window region keeps the antialiased edge: rows cover the shape plus a margin */
+TEST(island_region_rows_cover_the_shape) {
+    int x0[64], x1[64];
+    int rows = ls_island_region_rows(10.0f, 38.0f, 19.0f, 19.0f, 64, x0, x1);
+    CHECK(rows == 19);
+    CHECK(x0[0] == 10 && x1[0] == 48);                          /* the flat top: full width */
+    for (int y = 0; y < rows; y++) {
+        CHECK(x0[y] >= 10 && x1[y] <= 48 && x1[y] > x0[y]);
+        /* every pixel whose square touches the shape is inside */
+        for (int x = 10; x < 48; x++) {
+            bool touches = false;
+            for (int sy = 0; sy <= 4 && !touches; sy++)
+                for (int sx = 0; sx <= 4 && !touches; sx++)
+                    touches = ls_in_island_shape((ls_rectf){ 10, 0, 38, 19 }, 19, x + sx * 0.25f, y + sy * 0.25f);
+            if (touches) CHECK(x >= x0[y] && x < x1[y]);
+        }
+    }
+    CHECK(x0[18] > 20 && x1[18] < 38);                           /* still a semicircle at the bottom */
+    CHECK(ls_island_region_rows(0, 0, 19, 19, 64, x0, x1) == 0);
+    CHECK(ls_island_region_rows(0, 57.0f, 28.5f, 28.5f, 64, x0, x1) == 29);   /* 150% */
+}
+
 int main(void) {
     RUN(labels_single_language);
+    RUN(text_clusters_match_user_perceived_characters);
+    RUN(island_region_rows_cover_the_shape);
     RUN(labels_two_languages);
     RUN(labels_four_languages_keep_order);
     RUN(labels_same_language_different_regions);

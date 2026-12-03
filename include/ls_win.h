@@ -197,6 +197,18 @@ bool ls_startup_set_named(const wchar_t *value_name, bool enable);
 
 typedef enum ls_editor_kind { LS_EDITOR_NONE = 0, LS_EDITOR_WIN32_EDIT, LS_EDITOR_UIA } ls_editor_kind;
 
+/* Capability tiers (docs/editor-compatibility.md). Automatic correction stays
+ * locked for every tier until the accuracy gate passes. */
+typedef enum ls_tier {
+    LS_TIER_NONE = 0,
+    LS_TIER_A,        /* full: manual, smart observation, exact-range replacement, undo */
+    LS_TIER_B,        /* manual correction and Smart Suggestions (no automatic correction) */
+    LS_TIER_C,        /* manual correction only (source code, terminals): no observation */
+    LS_TIER_D         /* unsupported or protected: nothing read, nothing changed */
+} ls_tier;
+
+#define LS_UIA_RID_MAX 16
+
 typedef struct ls_editor {
     ls_editor_kind kind;
     HWND top, focus;
@@ -205,6 +217,14 @@ typedef struct ls_editor {
     bool rich, multiline;
     bool editable, readonly, password;
     bool can_get_selection, can_replace, can_verify, can_undo, can_observe;
+    ls_tier tier;
+    bool code_context;               /* source code or terminal: manual only */
+    bool restricted;                 /* elevated or otherwise inaccessible: nothing read */
+    const char *type_name;           /* "Win32 Edit", "Chromium web text field", ... (static) */
+    /* UI Automation: the focused element's identity (runtime id) and kind */
+    int uia_type;                    /* control type id */
+    int rid_len;
+    int rid[LS_UIA_RID_MAX];
 } ls_editor;
 
 typedef struct ls_selection {
@@ -218,8 +238,9 @@ typedef struct ls_selection {
 
 typedef struct ls_caret_context {
     bool valid;
-    int start, caret, len;           /* text = [start, caret) on the caret's line, at most LS_CONTEXT_CHARS */
+    int start, caret, len;           /* text = [start, caret) on the caret's line, at most LS_CONTEXT_CHARS units */
     wchar_t text[LS_CONTEXT_CHARS + 1];
+    int pos[LS_CONTEXT_CHARS + 1];   /* editor position of text[i] (pos[len] = caret) */
     bool after_caret_is_space;
 } ls_caret_context;
 
@@ -240,9 +261,45 @@ bool ls_editor_get_selection(const ls_editor *e, ls_selection *sel);
 /* Replaces exactly `expect` (re-checked first) with `with` as one undoable edit and verifies it. */
 ls_replace_status ls_editor_replace(const ls_editor *e, const ls_selection *expect, const wchar_t *with, int with_len);
 bool ls_editor_read_at(const ls_editor *e, int pos, int len, wchar_t *out);
+/* Editor positions: UTF-16 units for Win32 edit controls, characters as the
+ * provider counts them for UI Automation. The text between two positions
+ * (at most cap - 1 units) and the position after `text` written at `pos`. */
+bool ls_editor_read_range(const ls_editor *e, int start, int end, wchar_t *out, int cap, int *len);
+int ls_editor_advance(const ls_editor *e, int pos, const wchar_t *text, int len);
 bool ls_editor_select(const ls_editor *e, int start, int end);
 /* Smart correction: the text before the caret on its line (bounded). */
 bool ls_editor_caret_context(const ls_editor *e, ls_caret_context *c);
+
+/* ======================================================================
+ * uia.c: the UI Automation adapter (browsers and other accessible editors)
+ *
+ * Every call runs on one dedicated MTA worker thread with a bounded wait; the
+ * UI thread never waits on an accessibility provider for longer than the
+ * stated timeout, and a request that timed out makes later ones fail fast
+ * until the provider answers. Each call re-reads the focused element and
+ * compares its runtime id with the editor's, so a stale element is never used.
+ * ====================================================================== */
+
+/* Fills the UI Automation part of `e` (top, focus, pid, tid and cls set). */
+bool ls_uia_probe(ls_editor *e);
+bool ls_uia_get_selection(const ls_editor *e, ls_selection *sel);
+bool ls_uia_read(const ls_editor *e, int start, int end, wchar_t *out, int cap, int *len);
+bool ls_uia_select(const ls_editor *e, int start, int end);
+bool ls_uia_caret_context(const ls_editor *e, ls_caret_context *c);
+ls_replace_status ls_uia_replace(const ls_editor *e, const ls_selection *expect, const wchar_t *with, int with_len);
+/* Asks the focused element once without waiting for anything (Chromium turns
+ * on its accessibility tree when a client asks). */
+void ls_uia_warm(void);
+void ls_uia_shutdown(void);
+/* Provider latency, for the measurements (no text). */
+typedef struct ls_uia_stats { long calls, timeouts, failures; double last_ms, max_ms, total_ms; } ls_uia_stats;
+void ls_uia_get_stats(ls_uia_stats *out);
+
+/* Sensitive-field hints in an accessible name, id or description (lower
+ * case): password, PIN, one-time code, card number ... */
+bool ls_uia_sensitive_hint(const wchar_t *s);
+/* Source code and terminal contexts by process name or element description. */
+bool ls_uia_code_hint(const wchar_t *exe, const wchar_t *role_text);
 
 /* ======================================================================
  * keyboard.c additions
@@ -362,7 +419,7 @@ typedef struct ls_fix {
     bool smart;
     ls_editor ed;
     ls_selection sel;                       /* manual: the verified selection */
-    int span_start, caret;                  /* the span in the editor (UTF-16 units) */
+    int span_start, span_end, caret;        /* the span in the editor (editor positions) */
     wchar_t original[LS_SEL_MAX + 1], corrected[LS_SEL_MAX + 1];
     int olen, clen;
     char preview_from[600], preview_to[600];/* bounded UTF-8 previews for the island */

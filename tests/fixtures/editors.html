@@ -1,0 +1,398 @@
+<!doctype html>
+<!--
+  CSL browser compatibility fixtures (test harness only; tests/test_browser.c).
+
+  One self-contained page, no network, no external code. ?k=<kind> selects the
+  editor model; ?v= is the initial text (\n separates paragraphs), ?s= and ?e=
+  the initial selection (UTF-16 offsets in that text), ?t= a tag that makes the
+  window title unique. The editor is focused and the selection set on load.
+
+  The window title reports the editor's state so the harness can check it
+  without any automation interface of its own:
+    CSLFX|<tag>|<kind>|rdy=1|f=<editor focused>|sub=<submits>|in=<input events>|
+    fmt=<formatting signature>|s=<sel start>,<sel end>|v2=<second editor>|v=<text>
+  Line breaks in the text are reported as U+23CE, spaces and NBSP as U+2423
+  (a window title collapses whitespace).
+
+  Editor models (each implemented here in the way its library works; the names
+  describe the technique, no library code is included):
+    input, search, textarea   native fields
+    react                     controlled input: state is copied from input
+                              events and written back on every render, so a
+                              change that bypasses input events is reverted
+    ce                        plain contenteditable
+    ce_multi                  contenteditable with one <p> per paragraph
+    ce_nested                 contenteditable with bold, italic and a link
+    pm                        ProseMirror-like composer (as in AI chat apps):
+                              beforeinput drives a paragraph model, the DOM is
+                              re-rendered from the model on every change, the
+                              selection restored; Enter submits the message,
+                              Shift+Enter adds a paragraph
+    lexical                   Lexical-like: model + data-lexical-text spans,
+                              only changed paragraphs re-rendered
+    slate                     Slate-like: data-slate-node/leaf structure,
+                              beforeinput applied to the model
+    quill                     Quill-like: the browser edits the DOM, a
+                              MutationObserver syncs the model and normalizes
+    iframe                    an editable document inside an iframe
+    password, otp, readonly   must be refused
+    two                       two textareas (focus moves during a suggestion)
+    button                    a focused button (no text field)
+  Test hooks (keys only the harness presses):
+    F8  move the focus to the second editor (two)
+    F9  the application changes the text: "Z" is prepended, the caret kept
+    F10 the editor element is destroyed and rebuilt with the same text
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CSLFX|loading</title>
+<style>
+  body { font: 16px "Segoe UI", Tahoma, sans-serif; margin: 16px; background: #f6f7f9; color: #111; }
+  .ed { width: 860px; min-height: 40px; border: 1px solid #889; border-radius: 8px; background: #fff; padding: 8px; box-sizing: border-box; }
+  input.ed { height: 40px; }
+  textarea.ed { height: 120px; }
+  [contenteditable] { white-space: pre-wrap; outline: none; }
+  .ce-plain { white-space: normal; }
+  .composer { border-radius: 24px; padding: 12px 18px; min-height: 52px; }
+  .composer p { margin: 0; }
+  .composer p.empty::before { content: attr(data-placeholder); color: #999; pointer-events: none; }
+  #log { color: #666; font-size: 12px; margin-top: 8px; }
+  iframe { width: 860px; height: 140px; border: 1px solid #889; border-radius: 8px; background: #fff; }
+</style>
+</head>
+<body>
+<div id="host"></div>
+<div id="log">CSL fixture page (local, test data only)</div>
+<script>
+"use strict";
+(function () {
+  var q = new URLSearchParams(location.search);
+  var kind = q.get("k") || "textarea";
+  var tag = q.get("t") || "0";
+  var init = q.get("v") || "";
+  var s0 = parseInt(q.get("s") || String(init.length), 10), e0 = parseInt(q.get("e") || String(s0), 10);
+  var host = document.getElementById("host");
+  var submits = 0, inputs = 0, armed = true;
+  var ed = null, ed2 = null, doc = document;   // the editor element and its document
+  var model = null;                             // paragraph model for model-driven editors
+  var getText, getSel, setSel, rebuild;          // per-kind
+
+  /* ---------- generic contenteditable text and offsets ---------- */
+  var BLOCK = { P: 1, DIV: 1, LI: 1, H1: 1, H2: 1, H3: 1, BLOCKQUOTE: 1, PRE: 1 };
+  function walk(root, fn) {
+    // fn(node, startOffsetInText); returns full text with \n between blocks
+    var out = "", first = true;
+    (function rec(n) {
+      for (var c = n.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) { fn(c, out.length); out += c.data; }
+        else if (c.nodeType === 1) {
+          if (c.tagName === "BR") { fn(c, out.length); out += "\n"; continue; }
+          var blk = BLOCK[c.tagName];
+          if (blk && !first) out += "\n";
+          if (blk) first = false;
+          fn(c, out.length);
+          rec(c);
+        }
+      }
+    })(root);
+    return out;
+  }
+  function ceText(root) { return walk(root, function () {}); }
+  function ceOffset(root, node, off) {
+    // the text from the editor's start to (node, off), with the same block rules
+    var r = node.ownerDocument.createRange();
+    r.setStart(root, 0);
+    r.setEnd(node, off);
+    var tmp = node.ownerDocument.createElement("div");
+    tmp.appendChild(r.cloneContents());
+    return ceText(tmp).length;
+  }
+  function cePoint(root, pos) {
+    // DOM point for a text offset
+    var best = null;
+    walk(root, function (n, at) {
+      if (best) return;
+      if (n.nodeType === 3 && pos >= at && pos <= at + n.data.length) best = [n, pos - at];
+    });
+    if (!best) {
+      // an empty block or the end: the last block
+      var blocks = root.querySelectorAll("p,div,li");
+      var last = blocks.length ? blocks[blocks.length - 1] : root;
+      best = [last, last.childNodes.length];
+    }
+    return best;
+  }
+  function ceGetSel(root) {
+    var sel = root.ownerDocument.getSelection();
+    if (!sel || sel.rangeCount === 0 || !root.contains(sel.anchorNode)) return [-1, -1];
+    var r = sel.getRangeAt(0);
+    return [ceOffset(root, r.startContainer, r.startOffset), ceOffset(root, r.endContainer, r.endOffset)];
+  }
+  function ceSetSel(root, a, b) {
+    var p0 = cePoint(root, a), p1 = cePoint(root, b);
+    var sel = root.ownerDocument.getSelection();
+    var r = root.ownerDocument.createRange();
+    r.setStart(p0[0], p0[1]); r.setEnd(p1[0], p1[1]);
+    sel.removeAllRanges(); sel.addRange(r);
+  }
+
+  /* ---------- model-driven editors (pm, lexical, slate) ---------- */
+  function modelText() { return model.join("\n"); }
+  function modelPos(p) { var para = 0; while (para < model.length - 1 && p > model[para].length) { p -= model[para].length + 1; para++; } return [para, p]; }
+  function renderModel(sel) {
+    var html = "";
+    for (var i = 0; i < model.length; i++) {
+      var t = model[i];
+      var esc = t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      if (kind === "pm") html += t.length ? "<p>" + esc + "</p>" : '<p class="empty" data-placeholder="Ask anything"><br></p>';
+      else if (kind === "lexical") html += t.length ? '<p dir="auto"><span data-lexical-text="true">' + esc + "</span></p>" : '<p dir="auto"><br></p>';
+      else html += '<div data-slate-node="element"><span data-slate-node="text"><span data-slate-leaf="true">' +
+                   (t.length ? '<span data-slate-string="true">' + esc + "</span>" : '<span data-slate-zero-width="n">\u200B<br></span>') + "</span></span></div>";
+    }
+    if (kind === "lexical") {
+      // only changed paragraphs are replaced (Lexical reconciles)
+      var tmp = document.createElement("div"); tmp.innerHTML = html;
+      var nw = tmp.children, old = ed.children;
+      for (var j = 0; j < nw.length; j++) {
+        if (j < old.length && old[j].outerHTML === nw[j].outerHTML) continue;
+        if (j < old.length) ed.replaceChild(nw[j].cloneNode(true), old[j]); else ed.appendChild(nw[j].cloneNode(true));
+      }
+      while (ed.children.length > nw.length) ed.removeChild(ed.lastChild);
+    } else {
+      ed.innerHTML = html;                     // a full re-render: new nodes every time
+    }
+    if (sel) slateSel(sel[0], sel[1]);
+  }
+  function slateSel(a, b) {
+    // map text offsets (model) to DOM points, skipping zero-width placeholders
+    function pt(p) {
+      var mp = modelPos(p), blk = ed.children[mp[0]];
+      var tn = null, w = document.createTreeWalker(blk, NodeFilter.SHOW_TEXT);
+      while (w.nextNode()) { if (w.currentNode.data !== "\u200B") { tn = w.currentNode; break; } }
+      return tn ? [tn, Math.min(mp[1], tn.data.length)] : [blk.querySelector("br") ? blk.querySelector("br").parentNode : blk, 0];
+    }
+    var p0 = pt(a), p1 = pt(b), r = document.createRange();
+    r.setStart(p0[0], p0[1]); r.setEnd(p1[0], p1[1]);
+    var s = document.getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
+  function modelSel() {
+    var sel = document.getSelection();
+    if (!sel || sel.rangeCount === 0 || !ed.contains(sel.anchorNode)) return [-1, -1];
+    var r = sel.getRangeAt(0);
+    function off(node, o) {
+      // block index + offset inside the block's real text
+      var blk = node;
+      while (blk && blk.parentNode !== ed) blk = blk.parentNode;
+      if (!blk) return node === ed ? (o >= ed.children.length ? modelText().length : 0) : -1;
+      var idx = Array.prototype.indexOf.call(ed.children, blk), base = 0;
+      for (var i = 0; i < idx; i++) base += model[i].length + 1;
+      if (node.nodeType === 3) return base + (node.data === "\u200B" ? 0 : Math.min(o, model[idx].length));
+      var rr = document.createRange(); rr.setStart(blk, 0); rr.setEnd(node, o);
+      return base + Math.min(rr.toString().replace(/\u200B/g, "").length, model[idx].length);
+    }
+    return [off(r.startContainer, r.startOffset), off(r.endContainer, r.endOffset)];
+  }
+  function modelEdit(a, b, text) {
+    var t = modelText();
+    var nt = t.slice(0, a) + text + t.slice(b);
+    model = nt.split("\n");
+    renderModel([a + text.length, a + text.length]);
+  }
+  function onBeforeInput(ev) {
+    var it = ev.inputType, sel = modelSel(), a = Math.min(sel[0], sel[1]), b = Math.max(sel[0], sel[1]);
+    if (a < 0) return;
+    var data = ev.data;
+    if (data == null && ev.dataTransfer) data = ev.dataTransfer.getData("text/plain");
+    ev.preventDefault();
+    inputs++;
+    if (it === "insertText" || it === "insertReplacementText" || it === "insertFromPaste" || it === "insertCompositionText") modelEdit(a, b, (data || "").replace(/\r\n?/g, "\n"));
+    else if (it === "insertParagraph" || it === "insertLineBreak") modelEdit(a, b, "\n");
+    else if (it === "deleteContentBackward") modelEdit(a === b ? Math.max(0, a - 1) : a, b, "");
+    else if (it === "deleteContentForward") modelEdit(a, a === b ? Math.min(modelText().length, b + 1) : b, "");
+    else if (it === "deleteWordBackward" || it === "deleteSoftLineBackward") modelEdit(a === b ? 0 : a, b, "");
+    else inputs--;
+    report();
+  }
+
+  /* ---------- building each kind ---------- */
+  function mk(tagName, cls) { var el = document.createElement(tagName); if (cls) el.className = cls; return el; }
+  function build() {
+    host.innerHTML = "";
+    var label = mk("div"); label.textContent = "Fixture: " + kind; host.appendChild(label);
+    if (kind === "input" || kind === "search" || kind === "react" || kind === "password" || kind === "otp") {
+      ed = mk("input", "ed");
+      ed.type = kind === "search" ? "search" : kind === "password" ? "password" : "text";
+      ed.setAttribute("aria-label", kind === "otp" ? "Verification code" : kind === "search" ? "Search" : "Message");
+      if (kind === "otp") { ed.id = "otp"; ed.name = "otp"; ed.setAttribute("autocomplete", "one-time-code"); ed.setAttribute("inputmode", "numeric"); }
+      if (kind === "password") ed.setAttribute("autocomplete", "current-password");
+      ed.value = init;
+      host.appendChild(ed);
+      getText = function () { return ed.value; };
+      getSel = function () { return [ed.selectionStart, ed.selectionEnd]; };
+      setSel = function (a, b) { ed.setSelectionRange(a, b); };
+      if (kind === "react") {
+        var state = init;
+        ed.addEventListener("input", function () { state = ed.value; inputs++; Promise.resolve().then(function () { if (ed.value !== state) ed.value = state; }); });
+        setInterval(function () { if (ed.value !== state) { ed.value = state; report(); } }, 100);   // render: state wins
+      }
+    } else if (kind === "textarea" || kind === "readonly" || kind === "two") {
+      ed = mk("textarea", "ed");
+      ed.setAttribute("dir", "auto");
+      ed.setAttribute("aria-label", "Message");
+      if (kind === "readonly") ed.readOnly = true;
+      ed.value = init;
+      host.appendChild(ed);
+      if (kind === "two") { ed2 = mk("textarea", "ed"); ed2.setAttribute("aria-label", "Second message"); host.appendChild(ed2); ed2.addEventListener("input", report); }
+      getText = function () { return ed.value; };
+      getSel = function () { return [ed.selectionStart, ed.selectionEnd]; };
+      setSel = function (a, b) { ed.setSelectionRange(a, b); };
+    } else if (kind === "ce" || kind === "ce_multi" || kind === "ce_nested" || kind === "quill") {
+      ed = mk("div", "ed" + (kind === "ce" ? " ce-plain" : "") + (kind === "quill" ? " ql-editor" : ""));
+      ed.contentEditable = "true";
+      ed.setAttribute("role", "textbox");
+      ed.setAttribute("aria-multiline", "true");
+      ed.setAttribute("aria-label", "Message");
+      var lines = init.split("\n");
+      if (kind === "ce") ed.textContent = init;
+      else if (kind === "ce_nested") ed.innerHTML = "<b>Bold</b> " + init.replace(/&/g, "&amp;").replace(/</g, "&lt;") + " <i>italic</i> <a href=\"#x\">link</a>";
+      else ed.innerHTML = lines.map(function (l) { return "<p>" + (l.length ? l.replace(/&/g, "&amp;").replace(/</g, "&lt;") : "<br>") + "</p>"; }).join("");
+      host.appendChild(ed);
+      var pre = kind === "ce_nested" ? 5 : 0;  // "Bold " precedes the text
+      getText = function () { return ceText(ed); };
+      getSel = function () { return ceGetSel(ed); };
+      setSel = function (a, b) { ceSetSel(ed, a + pre, b + pre); };
+      ed.addEventListener("input", function () { inputs++; });
+      if (kind === "quill") {
+        new MutationObserver(function () {
+          // normalize like Quill: text directly in the root goes into a <p>
+          for (var c = ed.firstChild; c; c = c.nextSibling) {
+            if (c.nodeType === 3 && c.data.length) {
+              var s = document.getSelection(), at = s.rangeCount && s.anchorNode === c ? s.anchorOffset : -1;
+              var p = mk("p"); ed.replaceChild(p, c); p.appendChild(c);
+              if (at >= 0) { var r = document.createRange(); r.setStart(c, at); r.collapse(true); s.removeAllRanges(); s.addRange(r); }
+            }
+          }
+          report();
+        }).observe(ed, { childList: true, subtree: true, characterData: true });
+      }
+    } else if (kind === "pm" || kind === "lexical" || kind === "slate") {
+      ed = mk("div", "ed" + (kind === "pm" ? " composer ProseMirror" : ""));
+      ed.contentEditable = "true";
+      ed.setAttribute("role", "textbox");
+      ed.setAttribute("aria-multiline", "true");
+      ed.setAttribute("aria-label", kind === "pm" ? "Message the assistant" : "Message");
+      if (kind === "lexical") ed.setAttribute("data-lexical-editor", "true");
+      if (kind === "slate") ed.setAttribute("data-slate-editor", "true");
+      ed.setAttribute("translate", "no");
+      host.appendChild(ed);
+      model = init.split("\n");
+      renderModel(null);
+      ed.addEventListener("beforeinput", onBeforeInput);
+      ed.addEventListener("keydown", function (ev) {
+        if (kind === "pm" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          submits++;                               // the message is "sent"
+          model = [""]; renderModel([0, 0]); report();
+        }
+      });
+      getText = modelText;
+      getSel = modelSel;
+      setSel = function (a, b) { slateSel(a, b); };
+    } else if (kind === "iframe") {
+      var fr = mk("iframe");
+      fr.setAttribute("title", "Embedded editor");
+      fr.srcdoc = "<!doctype html><html><body style='font:16px Segoe UI;white-space:pre-wrap;margin:8px' contenteditable='true' role='textbox' aria-label='Embedded message'></body></html>";
+      host.appendChild(fr);
+      fr.addEventListener("load", function () {
+        doc = fr.contentDocument;
+        ed = doc.body;
+        ed.textContent = init;
+        getText = function () { return ceText(ed); };
+        getSel = function () { return ceGetSel(ed); };
+        setSel = function (a, b) { ceSetSel(ed, a, b); };
+        doc.addEventListener("selectionchange", report);
+        ed.addEventListener("input", function () { inputs++; report(); });
+        doc.addEventListener("keydown", hooks);
+        start();
+      });
+      return false;
+    } else if (kind === "button") {
+      ed = mk("button"); ed.textContent = "sghl lk (a button)"; host.appendChild(ed);
+      getText = function () { return ed.textContent; };
+      getSel = function () { return [0, 0]; };
+      setSel = function () {};
+    }
+    return true;
+  }
+
+  function focusedHere() {
+    if (kind === "iframe") return document.activeElement && document.activeElement.tagName === "IFRAME" && doc.hasFocus();
+    return document.hasFocus() && (document.activeElement === ed || (ed2 && document.activeElement === ed2));
+  }
+  function fmtSig() {
+    if (kind !== "ce_nested") return "-";
+    return "b" + ed.querySelectorAll("b").length + "i" + ed.querySelectorAll("i").length + "a" + ed.querySelectorAll("a").length;
+  }
+  var last = "";
+  function report() {
+    if (!getText) return;
+    var sel = getSel();
+    var pre = kind === "ce_nested" ? 5 : 0;
+    var v = getText().replace(/\n/g, "\u23CE").replace(/[ \u00A0]/g, "\u2423");
+    var t = "CSLFX|" + tag + "|" + kind + "|rdy=1|f=" + (focusedHere() ? 1 : 0) + "|sub=" + submits + "|in=" + inputs +
+            "|fmt=" + fmtSig() + "|s=" + (sel[0] - (sel[0] >= 0 ? pre : 0)) + "," + (sel[1] - (sel[1] >= 0 ? pre : 0)) +
+            "|v2=" + (ed2 ? ed2.value.replace(/ /g, "\u2423") : "") + "|v=" + v;
+    if (t !== last) { last = t; document.title = t; }
+  }
+  function hooks(ev) {
+    if (ev.key === "F8") { ev.preventDefault(); if (ed2) ed2.focus(); report(); }
+    else if (ev.key === "F9") {
+      ev.preventDefault();
+      var sel = getSel();
+      if (model) { model[0] = "Z" + model[0]; renderModel([sel[0] + 1, sel[1] + 1]); }
+      else if ("value" in ed && ed.tagName !== "BUTTON") { ed.value = "Z" + ed.value; ed.setSelectionRange(sel[0] + 1, sel[1] + 1); }
+      else { ed.insertBefore(doc.createTextNode("Z"), ed.firstChild); setSel(sel[0] + 1, sel[1] + 1); }
+      report();
+    } else if (ev.key === "F10") {
+      ev.preventDefault();
+      var text = getText(), old = ed;
+      init = text;
+      if (model) model = text.split("\n");
+      var keep = model;
+      build();
+      if (keep) { model = keep; renderModel(null); }
+      ed.focus();
+      var n = getText().length; setSel(n, n);
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      report();
+    }
+  }
+  function apply() {
+    if (!armed) return;
+    if (ed && ed.focus) ed.focus();
+    if (kind === "iframe") { document.querySelector("iframe").focus(); ed.focus(); }
+    try { setSel(s0, e0); } catch (x) {}
+    report();
+  }
+  function start() {
+    apply();
+    // until the user does something, a re-activated window gets the same selection
+    window.addEventListener("focus", function () { setTimeout(apply, 30); });
+    var disarm = function () { armed = false; };
+    doc.addEventListener("keydown", disarm, true);
+    doc.addEventListener("mousedown", disarm, true);
+    if (doc !== document) { document.addEventListener("keydown", disarm, true); }
+    doc.addEventListener("selectionchange", report);
+    document.addEventListener("selectionchange", report);
+    document.addEventListener("input", report, true);
+    window.addEventListener("focus", report);
+    window.addEventListener("blur", report);
+    setInterval(report, 200);
+  }
+  document.addEventListener("keydown", hooks);
+  if (build()) start();
+})();
+</script>
+</body>
+</html>

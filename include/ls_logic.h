@@ -144,6 +144,18 @@ bool ls_in_island_shape(ls_rectf r, float radius, float x, float y);
  * (fractional alpha) is never clipped by the region; the bounds are the
  * island's rectangle rounded outward. Returns the number of rows (<= max_rows). */
 #define LS_REGION_MAX_ROWS 512
+
+/* ---- text positions in UI Automation editors ----
+ * UI Automation text ranges move by "characters", which providers such as
+ * Chromium count as user-perceived characters (grapheme clusters): a Persian
+ * letter with its zero-width non-joiner, a letter with a combining mark, a
+ * surrogate pair or an emoji sequence is one. These estimate the same
+ * boundaries for UTF-16 text; every use is verified against the editor's own
+ * text, so a disagreement fails closed. */
+/* Index just past the cluster that starts at i (i < n). */
+int ls_u16_cluster_next(const uint16_t *s, int n, int i);
+/* Number of clusters in s[0, n). */
+int ls_u16_cluster_count(const uint16_t *s, int n);
 int ls_island_region_rows(float x, float w, float h, float radius, int max_rows, int *x0, int *x1);
 
 /* ---- font metrics ----

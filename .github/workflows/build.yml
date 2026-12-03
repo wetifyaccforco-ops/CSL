@@ -49,7 +49,7 @@ jobs:
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -like "*Hostx64\x64*" | Select-Object -First 1
           $deps = & $dumpbin.FullName /nologo /dependents $exe | Where-Object { $_ -match '^\s+\S+\.dll$' } | ForEach-Object { $_.Trim().ToLower() }
           "DLL imports: $($deps -join ', ')" | Tee-Object -FilePath build/verify.txt -Append
-          $allowed = 'kernel32.dll','user32.dll','gdi32.dll','shell32.dll','shcore.dll','advapi32.dll','comctl32.dll','ole32.dll','dwmapi.dll','wtsapi32.dll'
+          $allowed = 'kernel32.dll','user32.dll','gdi32.dll','shell32.dll','shcore.dll','advapi32.dll','comctl32.dll','ole32.dll','oleaut32.dll','dwmapi.dll','wtsapi32.dll'
           # api-ms-win-* names are Windows API sets (system components), not redistributables
           $extra = $deps | Where-Object { ($allowed -notcontains $_) -and ($_ -notlike 'api-ms-win-*') }
           if ($extra) { throw "Unexpected runtime dependencies: $extra" }

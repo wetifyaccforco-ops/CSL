@@ -177,6 +177,68 @@ int ls_island_region_rows(float x, float w, float h, float radius, int max_rows,
     return rows;
 }
 
+/* ---- grapheme-like clusters (see ls_logic.h) ---- */
+
+static uint32_t ls__cp_at(const uint16_t *s, int n, int i, int *units) {
+    uint32_t c = s[i];
+    *units = 1;
+    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) {
+        c = 0x10000 + ((c - 0xD800) << 10) + (uint32_t)(s[i + 1] - 0xDC00);
+        *units = 2;
+    }
+    return c;
+}
+
+/* Grapheme_Cluster_Break=Extend (the marks and joiners that occur in English
+ * and Persian text, emoji modifiers and variation selectors) */
+static bool ls__extend(uint32_t c) {
+    return (c >= 0x0300 && c <= 0x036F) || (c >= 0x0483 && c <= 0x0489) || (c >= 0x0591 && c <= 0x05BD) || c == 0x05BF ||
+           c == 0x05C1 || c == 0x05C2 || c == 0x05C4 || c == 0x05C5 || c == 0x05C7 || (c >= 0x0610 && c <= 0x061A) ||
+           (c >= 0x064B && c <= 0x065F) || c == 0x0670 || (c >= 0x06D6 && c <= 0x06DC) || (c >= 0x06DF && c <= 0x06E4) ||
+           c == 0x06E7 || c == 0x06E8 || (c >= 0x06EA && c <= 0x06ED) || (c >= 0x08D3 && c <= 0x08FF && c != 0x08E2) ||
+           c == 0x200C || c == 0x200D || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE00 && c <= 0xFE0F) ||
+           (c >= 0xFE20 && c <= 0xFE2F) || (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0xE0020 && c <= 0xE007F) ||
+           (c >= 0xE0100 && c <= 0xE01EF);
+}
+
+static bool ls__pictographic(uint32_t c) {
+    return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF) || c == 0x2764 || c == 0x2B50 || c == 0x2B55;
+}
+
+int ls_u16_cluster_next(const uint16_t *s, int n, int i) {
+    if (i >= n) return n;
+    int u;
+    uint32_t base = ls__cp_at(s, n, i, &u);
+    int j = i + u;
+    if (base == '\r') return (j < n && s[j] == '\n') ? j + 1 : j;   /* CR LF is one */
+    if (base < 0x20 || base == 0x7F || base == 0x2028 || base == 0x2029) return j;   /* controls stand alone */
+    if (base >= 0x1F1E6 && base <= 0x1F1FF && j < n) {               /* a flag: two regional indicators */
+        uint32_t c = ls__cp_at(s, n, j, &u);
+        if (c >= 0x1F1E6 && c <= 0x1F1FF) j += u;
+    }
+    bool pict = ls__pictographic(base);
+    while (j < n) {
+        uint32_t c = ls__cp_at(s, n, j, &u);
+        if (ls__extend(c)) {
+            j += u;
+            if (c == 0x200D && pict && j < n) {                       /* emoji ZWJ sequence */
+                int u2;
+                uint32_t d = ls__cp_at(s, n, j, &u2);
+                if (ls__pictographic(d)) j += u2;
+            }
+            continue;
+        }
+        break;
+    }
+    return j;
+}
+
+int ls_u16_cluster_count(const uint16_t *s, int n) {
+    int k = 0;
+    for (int i = 0; i < n; i = ls_u16_cluster_next(s, n, i)) k++;
+    return k;
+}
+
 /* ---- font metrics (minimal sfnt table lookup) ---- */
 
 static uint32_t ls__be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }

@@ -50,6 +50,8 @@
 #define LS_TIMER_QUIET     10         /* Quiet Mode: a timed pause ends */
 #define LS_TIMER_LANGFB    11         /* language change feedback: its brief display ends */
 #define LS_TIMER_FULLSCREEN 12        /* fullscreen awareness: bounded re-check */
+#define LS_TIMER_UIA_WARM  13         /* after a foreground change: ask the focused element once */
+#define LS_UIA_WARM_MS     300
 #define LS_FULLSCREEN_MS   500
 #define LS_SAVE_MS         500
 #define LS_QUIET_CHECK_MS  15000
@@ -107,6 +109,13 @@ static struct {
     char startup_error[128];
     char fg_exe[LS_SET_APP_LEN];
     ls_app_support fg_support;
+    const char *fg_editor;              /* the editor type the Applications page reports (static text) */
+    /* the last editor probed in the foreground application (no text): what the Applications page shows */
+    DWORD seen_pid;
+    ls_tier seen_tier;
+    bool seen_password, seen_restricted, seen_code;
+    const char *seen_type;
+    HWINEVENTHOOK text2_hook, ia2_hook;
     char quiet_text[16];
     char platform[64];
     UINT pointer_ms;            /* current polling interval */
@@ -601,12 +610,36 @@ static void ls__fix_after_replace(ls_replace_status st) {
     if (!g.pending.active) { g.fix_switching = false; ls__fix_result_layout(false); }
 }
 
+/* What the Applications page reports for the application the user came from:
+ * the capability of its focused editor, never any text. */
+static void ls__remember_editor(const ls_editor *e) {
+    if (!e->pid || e->pid == g.pid) return;
+    g.seen_pid = e->pid;
+    g.seen_tier = e->tier;
+    g.seen_password = e->password;
+    g.seen_restricted = e->restricted;
+    g.seen_code = e->code_context;
+    g.seen_type = e->type_name;
+}
+
+static ls_app_support ls__support_of(ls_tier tier, bool password, bool restricted) {
+    if (password) return LS_APP_PROTECTED;
+    if (restricted) return LS_APP_RESTRICTED;
+    switch (tier) {
+    case LS_TIER_A: return LS_APP_SUPPORTED;
+    case LS_TIER_B: return LS_APP_SUGGEST;
+    case LS_TIER_C: return LS_APP_MANUAL;
+    default: return LS_APP_UNSUPPORTED;
+    }
+}
+
 static void ls__fix_start(ls_lang target) {
     if (!g.poll_on) ls__refresh_layouts();      /* Hidden: the layout list is not polled */
     ls_kb_target t = ls_kb_query();
     if (!t.valid || t.process == g.pid) { ls__show_result("No text field", false); return; }
     ls__clear_notice();
     ls_fix_manual(&g.fix, target, &g.layouts, t.hkl);
+    ls__remember_editor(&g.fix.ed);
     g.fix.previous_hkl = t.hkl;
     if (g.fix.state == LS_FIX_READY) ls__fix_after_replace(ls_fix_apply(&g.fix));
     else if (g.fix.state == LS_FIX_PREVIEW) ls__show_suggestion();
@@ -664,6 +697,7 @@ static void ls__smart_tick(void) {
     if (!g.poll_on) ls__refresh_layouts();
     static ls_fix f;
     ls_fix_smart(&f, &g.prefs, &g.layouts, t.hkl);
+    ls__remember_editor(&f.ed);
     if (f.state == LS_FIX_PREVIEW && !ls__dismissed(f.fingerprint)) {
         bool update = g.notice.kind == LS_NOTICE_SUGGESTION;   /* one suggestion, updated in place */
         g.fix = f;
@@ -677,19 +711,36 @@ static void ls__smart_tick(void) {
     SecureZeroMemory(&f, sizeof f);
 }
 
+/* IAccessible2 text events (IA2EventID): Chromium and Gecko report edits in
+ * web editors with these, from their accessibility window. */
+#define LS_IA2_EVENT_FIRST 0x0118    /* IA2_EVENT_TEXT_ATTRIBUTE_CHANGED */
+#define LS_IA2_EVENT_LAST  0x011F    /* IA2_EVENT_TEXT_SELECTION_CHANGED */
+
 static void CALLBACK ls__on_text_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG obj, LONG child, DWORD thread, DWORD time) {
     (void)hook; (void)child; (void)thread; (void)time;
+    HWND fg = GetForegroundWindow();
     if (event == EVENT_OBJECT_FOCUS) {
-        if (g.notice.kind == LS_NOTICE_SUGGESTION && g.fix.smart && hwnd != g.fix.ed.focus) ls__fix_dismiss();
+        if (g.notice.kind != LS_NOTICE_SUGGESTION || !g.fix.smart) return;
+        if (g.fix.ed.kind == LS_EDITOR_UIA) {
+            /* focus moved inside a browser or another accessible app: the next
+             * look decides (a suggestion is only ever applied to its own element) */
+            if (fg == g.fix.ed.top) SetTimer(g.tray, LS_TIMER_SMART, 120, NULL);
+            else ls__fix_dismiss();
+        } else if (hwnd != g.fix.ed.focus) {
+            ls__fix_dismiss();
+        }
         return;
     }
-    if (!(event == EVENT_OBJECT_VALUECHANGE || (event == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_CARET))) return;
-    /* only the focused control of the foreground window counts */
-    HWND fg = GetForegroundWindow();
+    bool text = event == EVENT_OBJECT_VALUECHANGE || (event == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_CARET) ||
+                event == EVENT_OBJECT_TEXTSELECTIONCHANGED || (event >= LS_IA2_EVENT_FIRST && event <= LS_IA2_EVENT_LAST);
+    if (!text || !fg || !hwnd) return;
+    /* only the focused control of the foreground window, or (accessible
+     * editors such as browsers) a window inside the foreground window */
     GUITHREADINFO gi;
     memset(&gi, 0, sizeof gi);
     gi.cbSize = sizeof gi;
-    if (!fg || !GetGUIThreadInfo(GetWindowThreadProcessId(fg, NULL), &gi) || gi.hwndFocus != hwnd) return;
+    if (!GetGUIThreadInfo(GetWindowThreadProcessId(fg, NULL), &gi)) return;
+    if (gi.hwndFocus != hwnd && GetAncestor(hwnd, GA_ROOT) != fg) return;
     SetTimer(g.tray, LS_TIMER_SMART, (UINT)g.settings.suggest_delay_ms, NULL);   /* debounce: restart the pause */
 }
 
@@ -701,10 +752,18 @@ static void ls__smart_apply_mode(void) {
                                       WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         g.focus_hook = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, NULL, ls__on_text_event, 0, 0,
                                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        g.text2_hook = SetWinEventHook(EVENT_OBJECT_TEXTSELECTIONCHANGED, EVENT_OBJECT_TEXTSELECTIONCHANGED, NULL, ls__on_text_event, 0, 0,
+                                       WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        g.ia2_hook = SetWinEventHook(LS_IA2_EVENT_FIRST, LS_IA2_EVENT_LAST, NULL, ls__on_text_event, 0, 0,
+                                     WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        SetTimer(g.tray, LS_TIMER_UIA_WARM, LS_UIA_WARM_MS, NULL);
     } else if (!on && g.text_hook) {
         UnhookWinEvent(g.text_hook);
         if (g.focus_hook) UnhookWinEvent(g.focus_hook);
-        g.text_hook = g.focus_hook = NULL;
+        if (g.text2_hook) UnhookWinEvent(g.text2_hook);
+        if (g.ia2_hook) UnhookWinEvent(g.ia2_hook);
+        g.text_hook = g.focus_hook = g.text2_hook = g.ia2_hook = NULL;
+        KillTimer(g.tray, LS_TIMER_UIA_WARM);
         KillTimer(g.tray, LS_TIMER_SMART);
         if (g.fix.smart) ls__fix_dismiss();
     }
@@ -957,6 +1016,7 @@ static void ls__settings_info(ls_settings_info *info, void *user) {
     info->auto_allowed = g_auto_gate;
     info->foreground_app = g.fg_exe[0] ? g.fg_exe : NULL;
     info->foreground_support = g.fg_support;
+    info->foreground_editor = g.fg_editor;
     for (int a = 0; a < LS_SC_COUNT; a++) info->shortcut_problem[a] = g.hk_problem[a][0] ? g.hk_problem[a] : NULL;
     if (g.settings.quiet == LS_QUIET_UNTIL) {
         time_t t = (time_t)g.settings.quiet_until;
@@ -1021,6 +1081,7 @@ static void ls__open_settings(void) {
         /* what the Applications page reports: the application the user came from */
         g.fg_exe[0] = 0;
         g.fg_support = LS_APP_UNKNOWN;
+        g.fg_editor = NULL;
         wchar_t exe[64] = L"";
         if (!g.last_app_pid) {                       /* no switch seen yet: the application in front now */
             DWORD pid = 0;
@@ -1031,10 +1092,11 @@ static void ls__open_settings(void) {
         if (g.last_app_pid) ls_process_exe(g.last_app_pid, exe, 64);
         if (exe[0]) WideCharToMultiByte(CP_UTF8, 0, exe, -1, g.fg_exe, (int)sizeof g.fg_exe, NULL, NULL);
         ls_editor e;
-        if (ls_editor_probe(&e) && e.pid == g.last_app_pid)
-            g.fg_support = (e.kind == LS_EDITOR_WIN32_EDIT && e.can_observe && !e.password) ? LS_APP_SUPPORTED : LS_APP_UNSUPPORTED;
-        else if (g.fg_exe[0])
-            g.fg_support = LS_APP_UNSUPPORTED;
+        if (ls_editor_probe(&e) && e.pid == g.last_app_pid) ls__remember_editor(&e);
+        if (g.last_app_pid && g.seen_pid == g.last_app_pid) {
+            g.fg_support = ls__support_of(g.seen_tier, g.seen_password, g.seen_restricted);
+            g.fg_editor = g.seen_type;
+        }
     }
     if (g.notice.kind == LS_NOTICE_SUGGESTION) ls__fix_dismiss();         /* nothing stale while settings is open */
     ls_settings_window_open(&g.win, g.inst, &g.settings, ls__settings_info, ls__settings_result, NULL);
@@ -1157,6 +1219,14 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ls__language_feedback_end();
         } else if (wp == LS_TIMER_FULLSCREEN) {
             ls__fullscreen_check();
+        } else if (wp == LS_TIMER_UIA_WARM) {
+            KillTimer(hwnd, LS_TIMER_UIA_WARM);
+            /* Smart Suggestions on, another application in front: ask its focused
+             * element once (Chromium builds its accessibility tree for a client) */
+            HWND fg = GetForegroundWindow();
+            DWORD pid = 0;
+            if (fg) GetWindowThreadProcessId(fg, &pid);
+            if (g.text_hook && pid && pid != g.pid && !g.fs.active) ls_uia_warm();
         } else if (wp == LS_TIMER_EXPIRE) {
             if (g.notice.kind == LS_NOTICE_SUGGESTION) ls__fix_dismiss();
             KillTimer(hwnd, LS_TIMER_EXPIRE);
@@ -1222,6 +1292,7 @@ static void CALLBACK ls__on_foreground(HWINEVENTHOOK hook, DWORD event, HWND hwn
                                        DWORD thread, DWORD time) {
     (void)hook; (void)event; (void)hwnd; (void)obj; (void)child; (void)thread; (void)time;
     if (g.fs_timer) ls__fullscreen_check();   /* a fullscreen application came forward or left */
+    if (g.text_hook) SetTimer(g.tray, LS_TIMER_UIA_WARM, LS_UIA_WARM_MS, NULL);   /* Smart Suggestions: see the new editor */
     if (!g.want_visible) return;
     DWORD pid = 0;
     HWND fg = GetForegroundWindow();
@@ -1333,6 +1404,9 @@ int WINAPI wWinMain(_In_ HINSTANCE inst, _In_opt_ HINSTANCE prev, _In_ PWSTR cmd
     if (g.fg_hook) UnhookWinEvent(g.fg_hook);
     if (g.text_hook) UnhookWinEvent(g.text_hook);
     if (g.focus_hook) UnhookWinEvent(g.focus_hook);
+    if (g.text2_hook) UnhookWinEvent(g.text2_hook);
+    if (g.ia2_hook) UnhookWinEvent(g.ia2_hook);
+    KillTimer(g.tray, LS_TIMER_UIA_WARM);
     ls_settings_window_close(&g.win);
     KillTimer(g.tray, LS_TIMER_SAVE);
     KillTimer(g.tray, LS_TIMER_QUIET);
@@ -1351,6 +1425,7 @@ int WINAPI wWinMain(_In_ HINSTANCE inst, _In_opt_ HINSTANCE prev, _In_ PWSTR cmd
     KillTimer(g.tray, LS_TIMER_VERIFY);
     KillTimer(g.tray, LS_TIMER_LANGFB);
     KillTimer(g.tray, LS_TIMER_FULLSCREEN);
+    ls_uia_shutdown();
     ls_overlay_destroy(&g.ov);
     if (g.icon_small) DestroyIcon(g.icon_small);
     cui_destroy(g.ui);

@@ -27,6 +27,17 @@ if(WIN32)
     file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/native-evidence)
     add_test(NAME native COMMAND test_native $<TARGET_FILE:LangSwitch> ${CMAKE_BINARY_DIR}/native-evidence ${PROJECT_SOURCE_DIR}/data/lexicon.bin)
     set_tests_properties(native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+
+    # Browser compatibility: the real LangSwitch.exe with the installed Chrome
+    # and Edge and the local fixtures in tests/fixtures (no network, no account).
+    add_executable(test_browser test_browser.c)
+    target_link_libraries(test_browser PRIVATE ls_win)
+    ls_warnings(test_browser)
+    if(NOT MSVC)
+        target_link_options(test_browser PRIVATE -municode)
+    endif()
+    add_test(NAME browser COMMAND test_browser $<TARGET_FILE:LangSwitch> ${PROJECT_SOURCE_DIR}/tests/fixtures ${CMAKE_BINARY_DIR}/native-evidence)
+    set_tests_properties(browser PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200)
 endif()
 
 if(WIN32)

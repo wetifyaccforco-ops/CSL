@@ -8,8 +8,9 @@
  *    (EM_GETSEL, EM_LINEFROMCHAR, EM_LINEINDEX, EM_LINELENGTH, EM_GETLINE,
  *    EM_SETSEL, EM_REPLACESEL). Exact range, replacement, verification and an
  *    undoable edit. Only the lines that hold the selection are read.
- *  - Anything else: not supported here (UI Automation is a separate adapter,
- *    src/uia.c). Unknown controls fail closed.
+ *  - UIA: anything else that exposes an editable, non-sensitive text control
+ *    through UI Automation (src/uia.c): browsers and other accessible editors.
+ *    Unknown controls fail closed.
  *
  * Eligibility is decided before any text is read: the control must be the
  * focused control of the foreground window, enabled, editable (not
@@ -58,7 +59,12 @@ bool ls_editor_probe(ls_editor *e) {
     bool rich;
     e->kind = ls__class_kind(e->cls, &rich);
     e->rich = rich;
-    if (e->kind == LS_EDITOR_NONE) return true;            /* identified, but no capability here */
+    if (e->kind == LS_EDITOR_NONE) {                       /* not a Win32 edit control: UI Automation */
+        ls_uia_probe(e);
+        return true;
+    }
+    e->type_name = rich ? "RichEdit control" : "Win32 Edit control";
+    e->tier = LS_TIER_D;
 
     LONG_PTR style = GetWindowLongPtrW(e->focus, GWL_STYLE);
     e->multiline = (style & ES_MULTILINE) != 0;
@@ -76,6 +82,7 @@ bool ls_editor_probe(ls_editor *e) {
         if (!ls__send(e->focus, EM_GETSEL, 0, 0, &sel)) { e->kind = LS_EDITOR_NONE; e->editable = false; return true; }
         e->can_get_selection = e->can_replace = e->can_verify = e->can_undo = true;
         e->can_observe = true;
+        e->tier = LS_TIER_A;
     }
     return true;
 }
@@ -83,7 +90,10 @@ bool ls_editor_probe(ls_editor *e) {
 bool ls_editor_same_target(const ls_editor *a) {
     ls_editor now;
     if (!ls_editor_probe(&now)) return false;
-    return now.top == a->top && now.focus == a->focus && now.pid == a->pid && now.kind == a->kind && now.editable;
+    if (now.top != a->top || now.focus != a->focus || now.pid != a->pid || now.kind != a->kind || !now.editable || now.password) return false;
+    if (a->kind == LS_EDITOR_UIA)                          /* the same element, not just the same window */
+        return now.rid_len == a->rid_len && !memcmp(now.rid, a->rid, (size_t)now.rid_len * sizeof(int));
+    return true;
 }
 
 /* Reads the text of lines [l0, l1] with their real line breaks into buf.
@@ -164,6 +174,7 @@ static bool ls__get_sel(HWND w, int *s, int *e) {
 
 bool ls_editor_get_selection(const ls_editor *e, ls_selection *sel) {
     memset(sel, 0, sizeof *sel);
+    if (e->kind == LS_EDITOR_UIA) return e->can_get_selection && ls_uia_get_selection(e, sel);
     if (e->kind != LS_EDITOR_WIN32_EDIT || !e->can_get_selection) return false;
     int s, t;
     if (!ls__get_sel(e->focus, &s, &t)) return false;
@@ -199,6 +210,13 @@ static bool ls__read_range(HWND w, int pos, int len, wchar_t *out, int *line_bas
 }
 
 ls_replace_status ls_editor_replace(const ls_editor *e, const ls_selection *expect, const wchar_t *with, int with_len) {
+    if (e->kind == LS_EDITOR_UIA) {
+        if (!e->can_replace || !expect->valid) return LS_REPLACE_UNSUPPORTED;
+        if (with_len <= 0 || with_len > LS_SEL_MAX) return LS_REPLACE_FAILED;
+        if (with_len == expect->len && !memcmp(with, expect->text, (size_t)with_len * sizeof(wchar_t))) return LS_REPLACE_FAILED;
+        if (!ls_editor_same_target(e)) return LS_REPLACE_TARGET_CHANGED;
+        return ls_uia_replace(e, expect, with, with_len);
+    }
     if (e->kind != LS_EDITOR_WIN32_EDIT || !e->can_replace || !expect->valid) return LS_REPLACE_UNSUPPORTED;
     if (with_len <= 0 || with_len > LS_SEL_MAX) return LS_REPLACE_FAILED;
     if (with_len == expect->len && !memcmp(with, expect->text, (size_t)with_len * sizeof(wchar_t))) return LS_REPLACE_FAILED;
@@ -237,13 +255,28 @@ ls_replace_status ls_editor_replace(const ls_editor *e, const ls_selection *expe
 }
 
 bool ls_editor_read_at(const ls_editor *e, int pos, int len, wchar_t *out) {
+    if (e->kind == LS_EDITOR_UIA) return ls_uia_read(e, pos, pos + len, out, LS_SEL_MAX + 1, NULL);
     if (e->kind != LS_EDITOR_WIN32_EDIT || len < 0 || len > LS_SEL_MAX) return false;
     static wchar_t ctx[LS_EDIT_MAX];
     int base, n;
     return ls__read_range(e->focus, pos, len, out, &base, ctx, &n);
 }
 
+bool ls_editor_read_range(const ls_editor *e, int start, int end, wchar_t *out, int cap, int *len) {
+    if (start < 0 || end < start || end - start > LS_SEL_MAX) return false;
+    if (e->kind == LS_EDITOR_UIA) return ls_uia_read(e, start, end, out, cap, len);
+    if (end - start >= cap || !ls_editor_read_at(e, start, end - start, out)) return false;
+    if (len) *len = end - start;
+    return true;
+}
+
+int ls_editor_advance(const ls_editor *e, int pos, const wchar_t *text, int len) {
+    if (e->kind == LS_EDITOR_UIA) return pos + ls_u16_cluster_count((const uint16_t *)text, len);
+    return pos + len;
+}
+
 bool ls_editor_select(const ls_editor *e, int start, int end) {
+    if (e->kind == LS_EDITOR_UIA) return ls_uia_select(e, start, end);
     if (e->kind != LS_EDITOR_WIN32_EDIT) return false;
     DWORD_PTR r;
     if (!ls__send(e->focus, EM_SETSEL, (WPARAM)start, (LPARAM)end, &r)) return false;
@@ -253,6 +286,7 @@ bool ls_editor_select(const ls_editor *e, int start, int end) {
 
 bool ls_editor_caret_context(const ls_editor *e, ls_caret_context *c) {
     memset(c, 0, sizeof *c);
+    if (e->kind == LS_EDITOR_UIA) return e->can_observe && ls_uia_caret_context(e, c);
     if (e->kind != LS_EDITOR_WIN32_EDIT || !e->can_observe) return false;
     int s, t;
     if (!ls__get_sel(e->focus, &s, &t) || s != t) return false;     /* a selection: not typing */
@@ -269,6 +303,7 @@ bool ls_editor_caret_context(const ls_editor *e, ls_caret_context *c) {
     c->len = caret - from;
     memcpy(c->text, ctx + from, (size_t)c->len * sizeof(wchar_t));
     c->text[c->len] = 0;
+    for (int i = 0; i <= c->len; i++) c->pos[i] = c->start + i;
     c->after_caret_is_space = caret >= n || ctx[caret] == L' ' || ctx[caret] == L'\t';
     c->valid = true;
     return true;

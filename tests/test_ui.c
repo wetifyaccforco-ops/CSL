@@ -1381,6 +1381,28 @@ static bool s_init(sharness *x, bool dark) {
 
 static int s_count(sharness *x, ls_rectf r, ls_rgb c, int tol) { return h_ink(&x->h, r, c, tol).n; }
 
+/* Applications page: the per-editor capability of the last application. */
+TEST(settings_applications_page_shows_editor_capability) {
+    static const ls_app_support states[] = { LS_APP_SUPPORTED, LS_APP_SUGGEST, LS_APP_MANUAL, LS_APP_PROTECTED,
+                                             LS_APP_RESTRICTED, LS_APP_UNSUPPORTED, LS_APP_UNKNOWN };
+    static const char *names[] = { "full", "suggest", "manual", "protected", "restricted", "unsupported", "unknown" };
+    for (int i = 0; i < 7; i++) {
+        sharness x;
+        CHECK(s_init(&x, true));
+        x.info.foreground_app = i == 1 ? "chrome.exe" : "notepad.exe";
+        x.info.foreground_support = states[i];
+        x.info.foreground_editor = i == 1 ? "Chromium web editor" : i == 0 ? "Win32 Edit control" : NULL;
+        x.st.page = LS_PAGE_APPLICATIONS;
+        for (int f = 0; f < 6; f++) s_frame(&x, 1.0f);
+        CHECK(x.h.w == 760 && x.h.h == 560);
+        CHECK(h_premul_violations(&x.h) == 0);
+        char name[64];
+        snprintf(name, sizeof name, "settings-applications-%s", names[i]);
+        if (i <= 3) s_png(&x, name);
+        h_free(&x.h);
+    }
+}
+
 TEST(settings_pages_render_light_and_dark) {
     for (int dark = 0; dark < 2; dark++) {
         sharness x;
@@ -1646,6 +1668,7 @@ int main(int argc, char **argv) {
     RUN(vazirmatn_weights_and_persian_shaping);
     RUN(hugeicons_resource_has_every_role);
     RUN(settings_pages_render_light_and_dark);
+    RUN(settings_applications_page_shows_editor_capability);
     RUN(settings_preview_reuses_the_island_renderer);
     RUN(settings_window_at_every_dpi);
     RUN(settings_reset_confirmation_and_locked_automatic);

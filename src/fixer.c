@@ -107,6 +107,7 @@ static bool ls__layouts_for(ls_fix *f, const ls_layout_list *list, ls_lang targe
 static bool ls__eligible(ls_fix *f, const ls_prefs *prefs, bool smart) {
     if (!ls_editor_probe(&f->ed)) { f->reason = "No text field"; return false; }
     if (f->ed.password) { f->reason = "Protected field"; return false; }
+    if (f->ed.restricted) { f->reason = "Restricted application"; return false; }
     if (f->ed.kind == LS_EDITOR_NONE) { f->reason = "Not supported in this app"; return false; }
     if (!f->ed.editable) { f->reason = "Read-only field"; return false; }
     if (smart && prefs) {
@@ -161,6 +162,7 @@ void ls_fix_manual(ls_fix *f, ls_lang target, const ls_layout_list *list, HKL cu
     f->clen = ls__to_u16(c.text, c.text_len, f->corrected, LS_SEL_MAX + 1);
     if (f->clen <= 0) { f->reason = "Result too long"; return; }
     f->span_start = f->sel.start;
+    f->span_end = f->sel.end;
     f->confidence = c.confidence;
     ls__preview(f, in, n, c.text, c.text_len);
     f->state = c.ambiguous ? LS_FIX_PREVIEW : LS_FIX_READY;
@@ -211,9 +213,10 @@ static ls_sep ls__separator(const ls_fix *f, int span_end) {
     if (ls__is_space(last) || ls__is_punct(last)) return LS_SEP_NONE;
     for (int i = 0; i < f->clen; i++)                       /* a multi-line selection is an edit, not typing */
         if (f->corrected[i] == L'\r' || f->corrected[i] == L'\n') return LS_SEP_NONE;
-    wchar_t next[3] = { 0, 0, 0 };
-    if (!ls_editor_read_at(&f->ed, span_end, 1, next)) next[0] = 0;          /* past the end: end of text */
-    else if (!ls_editor_read_at(&f->ed, span_end, 2, next)) next[1] = 0;
+    wchar_t next[16] = { 0 };
+    int n = 0;
+    if (!ls_editor_read_range(&f->ed, span_end, span_end + 1, next, 16, &n) || n <= 0) next[0] = 0;   /* past the end: end of text */
+    else if (!ls_editor_read_range(&f->ed, span_end, span_end + 2, next, 16, &n) || n < 2) next[1] = 0;
     if (ls__is_eol(next[0])) return LS_SEP_ADD;
     if (ls__is_space(next[0]) && ls__is_eol(next[1])) return LS_SEP_REUSE;
     return LS_SEP_NONE;
@@ -233,18 +236,20 @@ ls_replace_status ls_fix_apply(ls_fix *f) {
     if (f->smart) {
         /* the span must still hold exactly the text the suggestion was built from */
         static wchar_t now[LS_SEL_MAX + 1];
-        if (!ls_editor_same_target(&f->ed) || !ls_editor_read_at(&f->ed, f->span_start, f->olen, now) ||
-            memcmp(now, f->original, (size_t)f->olen * sizeof(wchar_t)) != 0) { f->text = LS_REPLACE_TARGET_CHANGED; return f->text; }
+        int nlen = 0;
+        if (!ls_editor_same_target(&f->ed) || !ls_editor_read_range(&f->ed, f->span_start, f->span_end, now, LS_SEL_MAX + 1, &nlen) ||
+            nlen != f->olen || memcmp(now, f->original, (size_t)f->olen * sizeof(wchar_t)) != 0) { f->text = LS_REPLACE_TARGET_CHANGED; return f->text; }
         /* the caret goes back after what was typed behind the span, only when it is still where it was */
         static ls_selection cur;
         if (ls_editor_get_selection(&f->ed, &cur) && cur.start == f->caret && cur.end == f->caret)
-            keep_after = f->caret - (f->span_start + f->olen);
+            keep_after = f->caret - f->span_end;
         if (keep_after < 0) keep_after = 0;
-        if (!ls_editor_select(&f->ed, f->span_start, f->span_start + f->olen) || !ls_editor_get_selection(&f->ed, &expect)) {
+        if (!ls_editor_select(&f->ed, f->span_start, f->span_end) || !ls_editor_get_selection(&f->ed, &expect) ||
+            expect.len != f->olen || memcmp(expect.text, f->original, (size_t)f->olen * sizeof(wchar_t)) != 0) {
             f->text = LS_REPLACE_TARGET_CHANGED; return f->text;
         }
     }
-    ls_sep sep = keep_after > 0 ? LS_SEP_NONE : ls__separator(f, f->span_start + f->olen);
+    ls_sep sep = keep_after > 0 ? LS_SEP_NONE : ls__separator(f, f->span_end);
     if (sep == LS_SEP_ADD && f->clen < LS_SEL_MAX) {
         f->corrected[f->clen++] = L' ';
         f->separator = true;
@@ -254,7 +259,7 @@ ls_replace_status ls_fix_apply(ls_fix *f) {
         if (f->separator) { f->clen--; f->separator = false; }
         return f->text;
     }
-    int caret = f->span_start + f->clen;
+    int caret = ls_editor_advance(&f->ed, f->span_start, f->corrected, f->clen);
     if (keep_after > 0) caret += keep_after;
     else if (sep == LS_SEP_REUSE) caret += 1;
     f->final_caret = caret;
@@ -270,7 +275,7 @@ void ls_fix_settle_caret(const ls_fix *f) {
     if (!ls_editor_get_selection(&f->ed, &now)) return;
     if (now.start == now.end) return;                                   /* a caret: fine */
     /* the corrected span (or it and its separator) selected again: collapse it */
-    int s = f->span_start, e = f->span_start + f->clen;
+    int s = f->span_start, e = ls_editor_advance(&f->ed, f->span_start, f->corrected, f->clen);
     if (now.start == s && (now.end == e || now.end == f->final_caret)) ls_editor_select(&f->ed, f->final_caret, f->final_caret);
 }
 
@@ -281,13 +286,15 @@ bool ls_fix_undo(HKL *restore_layout, const char **reason) {
     if (GetTickCount64() - U.at > LS_UNDO_SECONDS * 1000ull) { ls_fix_forget_undo(); *reason = "Undo expired"; return false; }
     if (!ls_editor_same_target(&U.ed)) { *reason = "Different window"; return false; }
     static wchar_t now[LS_SEL_MAX + 1];
-    if (!ls_editor_read_at(&U.ed, U.start, U.clen, now) || memcmp(now, U.corrected, (size_t)U.clen * sizeof(wchar_t)) != 0) {
+    int end = ls_editor_advance(&U.ed, U.start, U.corrected, U.clen), nlen = 0;
+    if (!ls_editor_read_range(&U.ed, U.start, end, now, LS_SEL_MAX + 1, &nlen) || nlen != U.clen ||
+        memcmp(now, U.corrected, (size_t)U.clen * sizeof(wchar_t)) != 0) {
         ls_fix_forget_undo();
         *reason = "Text changed since";
         return false;
     }
     static ls_selection expect;
-    if (!ls_editor_select(&U.ed, U.start, U.start + U.clen) || !ls_editor_get_selection(&U.ed, &expect)) { *reason = "Cannot select"; return false; }
+    if (!ls_editor_select(&U.ed, U.start, end) || !ls_editor_get_selection(&U.ed, &expect)) { *reason = "Cannot select"; return false; }
     ls_replace_status st = ls_editor_replace(&U.ed, &expect, U.original, U.olen);
     *restore_layout = st == LS_REPLACE_OK ? U.previous : NULL;
     *reason = st == LS_REPLACE_OK ? "Undone" : "Undo not verified";
@@ -309,7 +316,11 @@ void ls_fix_smart(ls_fix *f, const ls_prefs *prefs, const ls_layout_list *list, 
     if (!cc.after_caret_is_space) return;
     char in[LS_CORR_MAX];
     static int map[LS_CORR_MAX + 1];
-    int n = ls__to_u8(cc.text, cc.len, in, LS_CORR_MAX, map);
+    /* rich web editors keep a typed trailing or doubled space as NO-BREAK SPACE:
+     * for the analysis it is a space (the editor's own text is what is verified) */
+    static wchar_t norm[LS_CONTEXT_CHARS + 1];
+    for (int i = 0; i <= cc.len; i++) norm[i] = cc.text[i] == 0x00A0 ? L' ' : cc.text[i];
+    int n = ls__to_u8(norm, cc.len, in, LS_CORR_MAX, map);
     if (n <= 0) return;
     const ls_layout *en = ls__pick(list, LS_LANG_EN, current), *fa = ls__pick(list, LS_LANG_FA, current);
     if (!en || !fa) return;
@@ -326,7 +337,8 @@ void ls_fix_smart(ls_fix *f, const ls_prefs *prefs, const ls_layout_list *list, 
      * on a Persian layout means the layout is Persian */
     f->from = c.from; f->to = c.to;
     f->target_hkl = c.to == LS_LANG_FA ? fa->hkl : en->hkl;
-    f->span_start = cc.start + map[c.seg_start];
+    f->span_start = cc.pos[map[c.seg_start]];
+    f->span_end = cc.pos[map[c.seg_end]];
     f->olen = map[c.seg_end] - map[c.seg_start];
     f->caret = cc.caret;
     if (f->olen <= 0 || f->olen > LS_SEL_MAX) { f->state = LS_FIX_NOTHING; return; }
@@ -339,6 +351,7 @@ void ls_fix_smart(ls_fix *f, const ls_prefs *prefs, const ls_layout_list *list, 
     uint32_t h = 2166136261u;
     for (int i = 0; i < f->olen; i++) { h ^= (uint32_t)f->original[i]; h *= 16777619u; }
     h ^= (uint32_t)(ULONG_PTR)f->ed.focus; h *= 16777619u;
+    for (int i = 0; i < f->ed.rid_len; i++) { h ^= (uint32_t)f->ed.rid[i]; h *= 16777619u; }
     h ^= (uint32_t)f->span_start;
     f->fingerprint = h;
     f->state = LS_FIX_PREVIEW;

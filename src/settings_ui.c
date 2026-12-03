@@ -529,9 +529,25 @@ static void ls__page_apps(cui_ctx *ui, const ls_settings_info *info, ls_settings
     ls__section(ui, info, "Current application");
     if (info->foreground_app && info->foreground_app[0]) {
         bool excluded = ls_settings_has_app(s, info->foreground_app);
-        const char *status = excluded ? "Excluded" : info->foreground_support == LS_APP_SUPPORTED ? "Supported"
-                           : info->foreground_support == LS_APP_UNSUPPORTED ? "Not supported" : "Not checked yet";
-        cui_tone tone = excluded ? CUI_TONE_WARNING : info->foreground_support == LS_APP_SUPPORTED ? CUI_TONE_SUCCESS : CUI_TONE_NEUTRAL;
+        const ls_app_support sup = info->foreground_support;
+        const char *status = excluded ? "Excluded"
+                           : sup == LS_APP_SUPPORTED ? "Full support"
+                           : sup == LS_APP_SUGGEST ? "Manual correction and suggestions"
+                           : sup == LS_APP_MANUAL ? "Manual correction only"
+                           : sup == LS_APP_PROTECTED ? "Protected field"
+                           : sup == LS_APP_RESTRICTED ? "Elevated or restricted"
+                           : sup == LS_APP_UNSUPPORTED ? "Unsupported editor" : "Not checked yet";
+        cui_tone tone = excluded ? CUI_TONE_WARNING
+                      : (sup == LS_APP_SUPPORTED || sup == LS_APP_SUGGEST) ? CUI_TONE_SUCCESS
+                      : sup == LS_APP_MANUAL ? CUI_TONE_INFO
+                      : (sup == LS_APP_PROTECTED || sup == LS_APP_RESTRICTED) ? CUI_TONE_WARNING : CUI_TONE_NEUTRAL;
+        const char *detail = sup == LS_APP_SUPPORTED ? "Manual correction, Smart Suggestions and Undo in this editor."
+                           : sup == LS_APP_SUGGEST ? "Manual correction, Smart Suggestions and Undo. Automatic correction is not offered in this editor."
+                           : sup == LS_APP_MANUAL ? "Code or terminal: selected text can be corrected on request; nothing is watched while you type."
+                           : sup == LS_APP_PROTECTED ? "Password or other sensitive field: CSL never reads or changes it."
+                           : sup == LS_APP_RESTRICTED ? "This application runs with higher privileges: CSL cannot read or change its text."
+                           : sup == LS_APP_UNSUPPORTED ? "This editor does not expose its text safely. Layout switching still works."
+                           : NULL;
         cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER) {
             cui_icon(ui, LS_ICON_APPLICATIONS, LS_ICON_MEDIUM, CUI_COLOR_TEXT_SECONDARY);
             cui_column(ui, .width = CUI_FILL, .gap = 2) {
@@ -546,6 +562,15 @@ static void ls__page_apps(cui_ctx *ui, const ls_settings_info *info, ls_settings
             } else if (cui_button(ui, "Exclude", .icon = LS_ICON_PAUSE, .variant = CUI_BUTTON_SECONDARY, .size = CUI_SIZE_SM)) {
                 if (ls_settings_add_app(s, info->foreground_app)) r->changed = true;
             }
+        }
+        if (!excluded && (info->foreground_editor || detail)) {
+            char line[160];
+            if (info->foreground_editor) {
+                snprintf(line, sizeof line, "Last editor: %s", info->foreground_editor);
+                ls__note(ui, info, line);
+            }
+            if (detail) ls__note(ui, info, detail);
+            ls__note(ui, info, "Support is per editor: other fields in the same application can differ.");
         }
     } else {
         ls__note(ui, info, "Switch to an application, then come back here to see whether it is supported.");
