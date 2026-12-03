@@ -211,17 +211,25 @@ static void ls__page_general(cui_ctx *ui, const ls_settings_info *info, ls_setti
     }
     if (info->startup_error) ls__error(ui, info, info->startup_error);
     cui_separator(ui);
-    char desc[256];
-    snprintf(desc, sizeof desc, "Show the floating island at the top of the screen. Press %s to show or hide it.", vis);
-    LS_ROW(ui, info, "Show Dynamic Island", desc) {
-        if (ls__switch(ui, "island", &s->show_island, false)) r->changed = true;
-    }
-    if (!s->show_island) {
-        char n[256];
-        snprintf(n, sizeof n, "While the island is hidden, Smart Suggestions pause, because there is nowhere to show them; "
-                 "CSL never changes text without showing you first. Manual correction, undo and %s (settings) keep working.", settings_key);
-        ls__note(ui, info, n);
-    }
+    ls__section(ui, info, "Island visibility");
+    char open_key[48];
+    ls_hotkey_format(s->shortcuts[LS_SC_OPEN_ISLAND], open_key, sizeof open_key);
+    char hidden_desc[200];
+    snprintf(hidden_desc, sizeof hidden_desc, "No island. Smart Suggestions pause; manual correction, undo and %s (settings) keep working.", settings_key);
+    const char *vis_names[LS_VIS_COUNT] = { "Always visible", "Suggestions only", "Hidden" };
+    const char *vis_descs[LS_VIS_COUNT] = {
+        "The compact language indicator, the language selector and correction suggestions.",
+        "No language indicator during normal use. The island appears only for a correction suggestion or its result.",
+        hidden_desc };
+    int mode = s->island_visibility;
+    for (int i = 0; i < LS_VIS_COUNT; i++)
+        if (cui_radio(ui, vis_names[i], &mode, i, .description = vis_descs[i])) {
+            ls_settings_set_visibility(s, mode);
+            r->changed = true;
+        }
+    char n[256];
+    snprintf(n, sizeof n, "Press %s to hide the island or bring back your visible mode. %s opens the island for a moment in any mode.", vis, open_key);
+    ls__note(ui, info, n);
     cui_card_end(ui);
     ls__card_begin(ui);
     LS_ROW(ui, info, "Reset settings", "Restore every CSL preference to its default. Keyboard layouts, Windows settings and other applications are not touched.") {
@@ -388,6 +396,18 @@ static void ls__page_behavior(cui_ctx *ui, const ls_settings_info *info, ls_sett
     LS_ROW(ui, info, "Correction feedback", "A short status after a correction or an undo. It never shows your text.") {
         if (ls__switch(ui, "feedback", &s->feedback, false)) r->changed = true;
     }
+    cui_separator(ui);
+    LS_ROW(ui, info, "Language change feedback", "Briefly emphasize the language indicator when the keyboard language changes. No sound, no notification.") {
+        if (ls__switch(ui, "langfb", &s->lang_feedback, false)) r->changed = true;
+    }
+    LS_ROW(ui, info, "Briefly show language changes when the indicator is hidden",
+           "Suggestions only: show the language indicator for a moment when the language changes. It never takes the pointer.") {
+        if (ls__switch(ui, "langfb_hidden", &s->lang_feedback_hidden, !s->lang_feedback)) r->changed = true;
+    }
+    cui_separator(ui);
+    LS_ROW(ui, info, "Hide in fullscreen", "Hide the island while a fullscreen video, game or presentation is in front. It returns when fullscreen ends.") {
+        if (ls__switch(ui, "fullscreen", &s->hide_fullscreen, false)) r->changed = true;
+    }
     cui_card_end(ui);
     ls__card_begin(ui);
     char qd[160];
@@ -460,7 +480,7 @@ static void ls__page_shortcuts(cui_ctx *ui, const ls_settings_info *info, ls_set
         "Correct the selected text to the other language.", "Undo the last correction (within two minutes).",
         "Open the island without the pointer.", "Apply the suggestion shown in the island. Active only while a suggestion is shown.",
         "Dismiss the suggestion. Active only while a suggestion is shown.", "Open this window, even when the island is hidden.",
-        "Show or hide the Dynamic Island.",
+        "Hide the Dynamic Island, or bring back your visible mode.",
     };
     ls__card_begin(ui);
     for (int i = 0; i < LS_SC_COUNT; i++) {

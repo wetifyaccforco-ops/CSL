@@ -234,6 +234,8 @@ typedef struct ls__paint {
     float n;                  /* correction surface 0..1 */
     ls__nlayout nl;
     int hover_btn;            /* 1 apply, 2 dismiss */
+    float emph;               /* language change emphasis 0..1 */
+    bool no_indicator;        /* Suggestions only: the switcher is not drawn */
 } ls__paint;
 
 #define LS__HOVER_ACTION 100
@@ -319,6 +321,29 @@ static void ls__paint_notice(cui_ctx *ui, const ls__paint *p, float ox, float oy
 
 /* ---- the island ---- */
 
+/* A shape hanging from its top edge: top corners `rt`, lower corners `rb`.
+ * CUI limits a corner to half the rectangle's height, so a lower radius
+ * larger than that (the compact semicircle) is drawn on a taller rectangle
+ * that extends above the shape, clipped to the shape's own rectangle. */
+static void ls__hanging_shape(cui_ctx *ui, ls_rectf r, float ox, float oy, float rt, float rb, cui_color c,
+                              const cui_color *border) {
+    if (r.w <= 0.0f || r.h <= 0.0f) return;
+    if (rb > r.w * 0.5f) rb = r.w * 0.5f;
+    if (rt > r.w * 0.5f) rt = r.w * 0.5f;
+    float ext = 2.0f * rb - r.h;
+    if (ext < 0.0f) ext = 0.0f;
+    cui_corners cr = { rt, rt, rb, rb };
+    cui_rect rc = { ox + r.x, oy + r.y - ext, r.w, r.h + ext };
+    if (ext > 0.0f) cui_push_clip(ui, (cui_rect){ ox + r.x, oy + r.y, r.w, r.h });
+    if (border) cui_draw_rect_border(ui, rc, cr, c, *border, 1.0f);
+    else if (c.a) cui_draw_rect(ui, rc, cr, c);
+    if (ext > 0.0f) cui_pop_clip(ui);
+}
+
+static void ls__hanging_rect(cui_ctx *ui, ls_rectf r, float ox, float oy, float rt, float rb, cui_color c) {
+    if (c.a) ls__hanging_shape(ui, r, ox, oy, rt, rb, c, NULL);
+}
+
 static float ls__label_width(cui_ctx *ui, const ls_view *view, int i, float size) {
     const char *s = (i >= 0 && i < view->count && view->labels[i]) ? view->labels[i] : "--";
     return cui_measure_text(ui, view->font, size, s, (int)strlen(s)).width;
@@ -338,9 +363,11 @@ void ls_ui_measure(cui_ctx *ui, const ls_view *view, ls_geometry *out) {
     ls_compute_geometry_ex(n, widths, k, view->show_settings, out);
 }
 
+/* The compact idle indicator for label i: measured with the label font at
+ * its idle size, the curve kept clear of the label's real cap height. */
 static void ls__collapsed_for(cui_ctx *ui, const ls_view *view, int i, ls_collapsed *out) {
-    const float k = ls__k(view);
-    ls_compute_collapsed_ex(ls__label_width(ui, view, i, LS_TEXT_LABEL_IDLE * k), k, out);
+    const float k = ls__k(view), size = LS_TEXT_LABEL_IDLE * k;
+    ls_compute_compact(ls__label_width(ui, view, i, size), view->cap_ratio > 0.0f ? view->cap_ratio * size : 0.0f, k, out);
 }
 
 void ls_ui_canvas_size(cui_ctx *ui, const ls_view *view, float *w, float *h) {
@@ -388,6 +415,12 @@ static ls_rectf ls__collapsed_pill(const ls__paint *p) {
     return r;
 }
 
+static ls_rectf ls__collapsed_label(const ls__paint *p) {
+    ls_rectf r = p->col.label;
+    r.x += ls__anchor_x(&p->view, p->canvas_w, p->col.width);
+    return r;
+}
+
 static void ls__paint_island(cui_ctx *ui, cui_rect rect, void *user) {
     const ls__paint *p = *(ls__paint *const *)user;
     if (!p) return;
@@ -396,24 +429,44 @@ static void ls__paint_island(cui_ctx *ui, cui_rect rect, void *user) {
     const float t = p->t, ox = rect.x, oy = rect.y, k = ls__k(v);
     const ls_rectf is = p->island;
     const float op = p->opacity;
+    if (is.w < 0.5f || is.h < 0.5f) return;            /* nothing to show */
+    const float open = t > p->n ? t : p->n;
 
     /* Glass surface hanging from the top edge: square top corners, rounded
-     * lower corners. The outline's top edge sits above the canvas, so only
-     * the sides and bottom show a hairline. */
-    cui_rect body = { ox + is.x, oy + is.y - 1.0f, is.w, is.h + 1.0f };
-    cui_corners corners = { 0.0f, 0.0f, p->radius, p->radius };
-    cui_draw_rect_border(ui, body, corners, ls__c(pal->surface, op),
-                         ls__c(pal->border, ((float)pal->border_alpha / 255.0f) * (pal->high_contrast ? 1.0f : op)), 1.0f);
+     * lower corners. Idle there is none (the compact indicator is the accent
+     * itself); it grows in as the island opens or a correction surface shows.
+     * The outline's top edge sits above the canvas, so only the sides and
+     * bottom show a hairline. */
+    float body_a = pal->high_contrast ? (open > 0.001f ? 1.0f : 0.0f) : op * ls__clamp01(open * 2.5f);
+    if (body_a > 0.0f) {
+        ls_rectf body = { is.x, is.y - 1.0f, is.w, is.h + 1.0f };
+        cui_color edge = ls__c(pal->border, ((float)pal->border_alpha / 255.0f) * (pal->high_contrast ? 1.0f : body_a));
+        ls__hanging_shape(ui, body, ox, oy, 0.0f, p->radius, ls__c(pal->surface, body_a), &edge);
+    }
 
     cui_push_clip(ui, (cui_rect){ ox + is.x, oy + is.y, is.w, is.h });
     if (p->n > 0.0f) ls__paint_notice(ui, p, ox, oy);
-    if (p->n >= 0.5f) { cui_pop_clip(ui); return; }
+    if (p->n >= 0.5f || p->no_indicator) { cui_pop_clip(ui); return; }
     const float sw = 1.0f - 2.0f * p->n;      /* switcher content fades out as the surface opens */
-    ls_rectf cpill = ls__collapsed_pill(p);
+    ls_rectf cpill = ls__collapsed_pill(p), clabel = ls__collapsed_label(p);
     int n = p->geo.count;
     bool known = v->active >= 0 && v->active < n;
     cui_font lf = v->font;
     float size = ls__lerp(LS_TEXT_LABEL_IDLE, LS_TEXT_LABEL, t) * k;
+    /* the compact shape: flat top, round bottom; it becomes the active segment as the island opens */
+    const float rt = ls__lerp(0.0f, p->geo.inner_radius, t), rb = ls__lerp(p->col.radius, p->geo.inner_radius, t);
+    /* idle fill: the configured idle opacity over a floor that keeps the label readable;
+     * a language change briefly brings it to full strength */
+    float idle_fill = pal->high_contrast ? 1.0f
+                    : LS_COLLAPSED_MIN_FILL + (1.0f - LS_COLLAPSED_MIN_FILL) * ls__clamp01(v->idle_opacity > 0 ? v->idle_opacity : LS_OPACITY_IDLE);
+    idle_fill = ls__lerp(idle_fill, 1.0f, p->emph);
+    const float fill = ls__lerp(idle_fill, 1.0f, t);
+
+    /* No verified layout: a neutral compact shape, so the indicator stays visible. */
+    if (p->pill_alpha < 1.0f && t < 1.0f) {
+        float a = idle_fill * (1.0f - t) * (1.0f - p->pill_alpha) * sw;
+        if (a > 0.0f) ls__hanging_rect(ui, cpill, ox, oy, rt, rb, ls__c(pal->surface, a));
+    }
 
     /* Hovered inactive segment: a faint wash, only while open. */
     if (p->hovered >= 0 && p->hovered < n && p->hovered != v->active && !pal->high_contrast) {
@@ -422,25 +475,23 @@ static void ls__paint_island(cui_ctx *ui, cui_rect rect, void *user) {
         cui_draw_rect(ui, (cui_rect){ ox + s.x, oy + s.y, s.w, s.h }, CUI_CORNERS(r), ls__c(pal->text, LS_OPACITY_HOVER * t * sw));
     }
 
-    /* Accent pill: the idle pill grows into the active segment and slides between segments. */
+    /* Accent: the compact indicator grows into the active segment and slides between segments. */
     if (p->pill_alpha > 0.0f && n > 0) {
         ls_rectf r = ls__lerp_rect(cpill, ls__seg(p, 0, p->pill_x), t);
-        float rad = ls__lerp(cpill.h * 0.5f, p->geo.inner_radius, t);
-        /* the accent stays solid at any surface opacity: the active language must read */
-        cui_draw_rect(ui, (cui_rect){ ox + r.x, oy + r.y, r.w, r.h }, CUI_CORNERS(rad), ls__c(pal->accent, p->pill_alpha * sw));
+        ls__hanging_rect(ui, r, ox, oy, rt, rb, ls__c(pal->accent, p->pill_alpha * fill * sw));
     }
 
-    /* Labels: each starts on the idle pill and moves to its segment. Inactive
-     * labels fade in as the island opens, so idle shows one. */
+    /* Labels: each starts at the compact indicator and moves to its segment.
+     * Inactive labels fade in as the island opens, so idle shows one. */
     for (int i = 0; i < n; i++) {
         const char *s = v->labels[i] ? v->labels[i] : "";
         bool active = i == v->active;
         float a = active ? 1.0f : (pal->high_contrast ? (t > 0.5f ? 1.0f : 0.0f) : t * t * 0.9f);
         if (a <= 0.0f) continue;
-        ls_rectf r = ls__lerp_rect(cpill, ls__seg(p, i, -1.0f), t);
+        ls_rectf r = ls__lerp_rect(clabel, ls__seg(p, i, -1.0f), t);
         ls__center_text(ui, lf, size, v->cap_ratio, r, ox, oy, s, active ? ls__c(pal->accent_text, sw) : ls__c(pal->text, a * sw));
     }
-    if (!known) ls__center_text(ui, lf, size, v->cap_ratio, cpill, ox, oy, "--", ls__c(pal->text, (1.0f - t) * sw));
+    if (!known) ls__center_text(ui, lf, size, v->cap_ratio, clabel, ox, oy, "--", ls__c(pal->text, (1.0f - t) * sw));
 
     /* Settings: a round button at the end of the row, only while open. */
     if (p->geo.has_action && t > 0.5f) {
@@ -472,6 +523,10 @@ ls_frame_result ls_ui_frame(cui_ctx *ui, const ls_view *view, ls_island *island,
     p->view = *view;
     ls_ui_measure(ui, view, &p->geo);
     ls__collapsed_for(ui, view, view->active, &p->col);
+    /* Suggestions only: there is no ordinary indicator to grow from or to hover */
+    const bool no_indicator = view->indicator_hidden && !view->preview;
+    if (no_indicator) p->col.width = p->col.height = p->col.radius = 0.0f;
+    p->no_indicator = no_indicator;
     float cw, ch;
     ls_ui_canvas_size(ui, view, &cw, &ch);
     p->canvas_w = cw;
@@ -513,7 +568,9 @@ ls_frame_result ls_ui_frame(cui_ctx *ui, const ls_view *view, ls_island *island,
     ls_island_input in;
     memset(&in, 0, sizeof in);
     in.now = cui_time(ui);
-    in.visible = visible;
+    /* without an indicator the state machine only runs for a correction surface:
+     * no hover, no activation, no input */
+    in.visible = visible && (!no_indicator || has_notice);
     in.pointer_in_idle = ls_in_island_shape(idle, p->col.radius, px, py);
     in.pointer_in_island = ls_in_island_shape(cur, cur_r, px, py);
     in.buttons = buttons;
@@ -543,6 +600,9 @@ ls_frame_result ls_ui_frame(cui_ctx *ui, const ls_view *view, ls_island *island,
         t = ls__clamp01(cui_animate_spring(ui, cui_make_id(ui, "ls.expand"), has_notice ? 0.0f : o.target, dur, 0.0f));
     }
     float n = view->preview ? 0.0f : ls__clamp01(cui_animate_spring(ui, cui_make_id(ui, "ls.notice"), has_notice ? 1.0f : 0.0f, LS_DURATION_SURFACE, 0.0f));
+    p->emph = view->preview ? 0.0f
+                            : ls__clamp01(cui_animate_spring(ui, cui_make_id(ui, "ls.emphasis"), view->emphasis && !no_indicator ? 1.0f : 0.0f,
+                                                             LS_DURATION_PILL, 0.0f));
     island->progress = t;
     island->notice_progress = n;
     if (!has_notice && n <= 0.0f) island->notice_w = island->notice_h = 0.0f;
@@ -561,7 +621,11 @@ ls_frame_result ls_ui_frame(cui_ctx *ui, const ls_view *view, ls_island *island,
     p->island.x = ls__anchor_x(view, cw, p->island.w);
     p->island.y = 0.0f;
     p->radius = ls__lerp(r0, LS_OUTER_RADIUS_DIP * k, n);
-    if (p->radius > p->island.h * 0.5f) p->radius = p->island.h * 0.5f;   /* a short surface: full round ends */
+    /* the compact indicator is a semicircle (radius = height); a short correction
+     * surface gets full round ends (radius = half its height) */
+    float rmax = ls__lerp(p->island.h, p->island.h * 0.5f, n);
+    if (p->radius > rmax) p->radius = rmax;
+    if (p->radius > p->island.w * 0.5f) p->radius = p->island.w * 0.5f;
 
     /* CUI's own pointer (it gets input only while the window takes it). */
     bool cui_inside = c.hovered && ls_in_island_shape(cur, cur_r, mx, my) && o.interactive;
@@ -611,5 +675,8 @@ ls_frame_result ls_ui_frame(cui_ctx *ui, const ls_view *view, ls_island *island,
     res.interactive = o.interactive;
     res.idle = idle;
     res.idle_radius = p->col.radius;
+    res.empty = p->island.w < 0.5f || p->island.h < 0.5f;
+    res.emphasis = p->emph;
+    if (res.empty) res.interactive = false;      /* nothing drawn never takes input */
     return res;
 }

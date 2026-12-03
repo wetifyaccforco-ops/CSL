@@ -82,6 +82,9 @@ typedef struct ls_view {
     float preview_t;                      /* with preview: 0 idle .. 1 open */
     ls_palette palette;
     ls_notice notice;
+    bool indicator_hidden;                /* Suggestions only: no ordinary indicator; a correction surface
+                                           * grows from the top edge and nothing is drawn without one */
+    bool emphasis;                        /* language change feedback: emphasize the compact indicator */
 } ls_view;
 
 typedef struct ls_frame_result {
@@ -102,6 +105,8 @@ typedef struct ls_frame_result {
     bool interactive;     /* the window should take input (else click-through) */
     ls_rectf idle;        /* the idle island in the canvas (activation area) */
     float idle_radius;
+    bool empty;           /* nothing is drawn: the host hides the window (no region, no input) */
+    float emphasis;       /* language change emphasis as drawn, 0..1 */
 } ls_frame_result;
 
 #define LS_SWITCH_DURATION    LS_DURATION_PILL    /* accent pill slide */

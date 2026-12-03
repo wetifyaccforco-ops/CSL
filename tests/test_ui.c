@@ -171,6 +171,17 @@ static int near_rgb(const unsigned char *p, ls_rgb c, int tol) {
     return abs(p[0] - c.r) <= tol && abs(p[1] - c.g) <= tol && abs(p[2] - c.b) <= tol;
 }
 
+/* The color of a premultiplied pixel without its coverage (a translucent fill keeps its hue). */
+static int near_rgb_u(const unsigned char *p, ls_rgb c, int tol) {
+    if (p[3] < 40) return 0;
+    unsigned char u[3];
+    for (int i = 0; i < 3; i++) { int v = p[i] * 255 / p[3]; u[i] = (unsigned char)(v > 255 ? 255 : v); }
+    return near_rgb(u, c, tol);
+}
+
+/* A point of the compact idle indicator clear of its label: upper left of the center. */
+static float h_idle_probe_x(harness *h) { return h->last.idle.x + h->last.idle.w * 0.5f - 12.0f * (h->last.idle.h / 19.0f); }
+
 /* Open segment i in canvas coordinates (DIP). */
 static ls_rectf h_seg(harness *h, int i) {
     ls_rectf s = h->geo.segments[i];
@@ -290,15 +301,20 @@ TEST(idle_island_at_every_dpi) {
         h_settle(&h, &v);
         CHECK(h.last.state == LS_ISLAND_IDLE);
         CHECK(!h.last.interactive);                                     /* click-through */
-        CHECK_NEAR(h.last.island.w, 68, 0.01);
-        CHECK_NEAR(h.last.island.h, 26, 0.01);
+        CHECK_NEAR(h.last.island.w, 38, 0.01);                         /* compact: 38 x 19 DIP */
+        CHECK_NEAR(h.last.island.h, 19, 0.01);
+        CHECK_NEAR(h.last.island_radius, 19, 0.01);                    /* the region is the semicircle */
         CHECK_NEAR(h.last.island.y, 0, 0.001);                         /* attached to the top */
         CHECK_NEAR(h.last.island.x + h.last.island.w / 2, h.cw / 2, 0.01);  /* centered */
-        CHECK_NEAR(h.last.idle.w, 68, 0.01);
-        /* top edge is solid (no gap to the screen edge), lower corners transparent */
+        CHECK_NEAR(h.last.idle.w, 38, 0.01);
+        /* top edge is solid (no gap to the screen edge) across its width, the bottom is round */
         CHECK(h_px(&h, h.cw / 2, 0.2f)[3] > 0);
-        CHECK(h_px(&h, h.last.island.x + 0.6f, 25.4f)[3] == 0);
-        CHECK(h_px(&h, h.last.island.x + 67.4f, 25.4f)[3] == 0);
+        CHECK(h_px(&h, h.last.island.x + 1.0f, 0.4f)[3] > 0);
+        CHECK(h_px(&h, h.cw / 2, 18.6f)[3] > 0);
+        CHECK(h_px(&h, h.last.island.x + 0.6f, 18.4f)[3] == 0);
+        CHECK(h_px(&h, h.last.island.x + 37.4f, 18.4f)[3] == 0);
+        CHECK(h_px(&h, h.last.island.x + 1.0f, 9.5f)[3] == 0);         /* a semicircle, not a capsule */
+        CHECK(h_px(&h, h.last.island.x + 6.0f, 16.0f)[3] == 0);
         CHECK(h_outside_pixels(&h) == 0);
         CHECK(h_premul_violations(&h) == 0);
         if (i == 0) h_png(&h, "island-idle-en");
@@ -314,19 +330,19 @@ TEST(idle_shows_only_the_active_language_centered) {
         CHECK(h_init(&h, dpis[d]));
         ls_view v = view2(1, palette_dark(ACCENT_BLUE));
         h_settle(&h, &v);
-        float cx = h.cw / 2;
-        CHECK(near_rgb(h_px(&h, cx - 26, 13), ACCENT_BLUE, 3));
+        CHECK(near_rgb_u(h_px(&h, h_idle_probe_x(&h), 3), ACCENT_BLUE, 4));
         /* inactive segments are hidden: where EN sits when open, nothing is drawn */
         ls_rectf en = h_seg(&h, 0);
         CHECK(h_px(&h, en.x + 6, en.y + en.h / 2)[3] == 0);
-        /* the label is optically centered in the pill: ink box center within 1 px */
-        ls_rectf pill = { h.last.idle.x + 3, 3, h.last.idle.w - 6, h.last.idle.h - 6 };
+        /* the label is centered horizontally and on the optical center (0.46 of the height) */
+        ls_rectf pill = h.last.idle;
         ink k = h_ink(&h, pill, v.palette.accent_text, 60);
         CHECK(k.n > 10);
         float icx = (k.x0 + k.x1 + 1) * 0.5f / h.scale, icy = (k.y0 + k.y1 + 1) * 0.5f / h.scale;
-        printf("    %.0f%%: label ink center off by %.2f, %.2f DIP\n", dpis[d] * 100, icx - (pill.x + pill.w / 2), icy - (pill.y + pill.h / 2));
+        float want_y = pill.h * LS_COLLAPSED_LABEL_Y;
+        printf("    %.0f%%: label ink center off by %.2f, %.2f DIP\n", dpis[d] * 100, icx - (pill.x + pill.w / 2), icy - want_y);
         CHECK(fabsf(icx - (pill.x + pill.w / 2)) <= 1.0f / h.scale + 0.5f);
-        CHECK(fabsf(icy - (pill.y + pill.h / 2)) <= 1.0f / h.scale + 0.5f);
+        CHECK(fabsf(icy - want_y) <= 1.0f / h.scale + 0.5f);
         CHECK(ls_contrast(v.palette.accent_text, ACCENT_BLUE) >= 4.5f);
         if (d == 0) h_png(&h, "island-idle-fa");
         h_free(&h);
@@ -338,10 +354,13 @@ TEST(idle_is_translucent_open_is_nearly_opaque) {
     CHECK(h_init(&h, 1.0f));
     ls_view v = view2(0, palette_dark(ACCENT_BLUE));
     h_settle(&h, &v);
-    /* the surface beside the pill: 65% */
-    const unsigned char *idle = h_px(&h, h.last.island.x + 1.2f, 1);
-    printf("    surface alpha idle %d\n", idle[3]);
-    CHECK(abs(idle[3] - (int)(0.65f * 255)) <= 8);
+    /* the compact accent at the idle opacity (65%) over the readability floor */
+    const unsigned char *idle = h_px(&h, h_idle_probe_x(&h), 3);
+    int want = (int)((LS_COLLAPSED_MIN_FILL + (1.0f - LS_COLLAPSED_MIN_FILL) * 0.65f) * 255);
+    printf("    compact fill alpha idle %d (expected %d)\n", idle[3], want);
+    CHECK(abs(idle[3] - want) <= 8);
+    /* no surrounding capsule: where the old 68 DIP capsule was, nothing */
+    CHECK(h_px(&h, h.cw / 2 - 26, 3)[3] == 0 && h_px(&h, h.cw / 2 + 26, 3)[3] == 0);
     h_hover_island(&h);
     h_frames(&h, &v, 1.5f);
     const unsigned char *open = h_px(&h, h.last.island.x + 2, 1);
@@ -351,9 +370,10 @@ TEST(idle_is_translucent_open_is_nearly_opaque) {
     v.idle_opacity = 0.35f;
     h_away(&h);
     h_run_until_idle(&h, &v);
-    CHECK(abs(h_px(&h, h.last.island.x + 1.2f, 1)[3] - (int)(0.35f * 255)) <= 8);
-    ls_rectf pill = { h.last.idle.x + 3, 3, h.last.idle.w - 6, h.last.idle.h - 6 };
-    CHECK(h_ink(&h, pill, v.palette.accent_text, 60).n > 10);
+    int want35 = (int)((LS_COLLAPSED_MIN_FILL + (1.0f - LS_COLLAPSED_MIN_FILL) * 0.35f) * 255);
+    CHECK(abs(h_px(&h, h_idle_probe_x(&h), 3)[3] - want35) <= 8);
+    CHECK(want35 < want);                                    /* the setting still makes it lighter */
+    CHECK(h_ink(&h, h.last.idle, v.palette.accent_text, 60).n > 10);
     h_free(&h);
 }
 
@@ -536,7 +556,7 @@ TEST(leave_collapses_after_delay_and_releases_input_at_once) {
     float rest = h_run_until_idle(&h, &v);
     printf("    collapsed %.0f ms after leaving\n", (0.15f + rest) * 1000);
     CHECK(h.last.state == LS_ISLAND_IDLE);
-    CHECK_NEAR(h.last.island.w, 68, 0.05);
+    CHECK_NEAR(h.last.island.w, 38, 0.05);
     CHECK(!cui_needs_redraw(h.ui));
     CHECK(cui_next_wakeup(h.ui) < 0);                       /* back to sleeping */
     h_free(&h);
@@ -700,11 +720,10 @@ TEST(accent_change_repaints) {
     CHECK(h_init(&h, 1.0f));
     ls_view v = view2(0, palette_dark(ACCENT_BLUE));
     h_settle(&h, &v);
-    float cx = h.cw / 2;
-    CHECK(near_rgb(h_px(&h, cx - 26, 13), ACCENT_BLUE, 3));
+    CHECK(near_rgb_u(h_px(&h, h_idle_probe_x(&h), 3), ACCENT_BLUE, 4));
     v.palette = palette_dark(ACCENT_GREEN);
     h_frame(&h, &v, 1.0f / 60.0f);
-    CHECK(near_rgb(h_px(&h, cx - 26, 13), ACCENT_GREEN, 3));
+    CHECK(near_rgb_u(h_px(&h, h_idle_probe_x(&h), 3), ACCENT_GREEN, 4));
     h_png(&h, "island-idle-green-accent");
     h_free(&h);
 }
@@ -821,7 +840,9 @@ TEST(dynamic_width_three_and_four_languages) {
     h_png(&h, "island-duplicate-languages");
     h_away(&h);
     h_run_until_idle(&h, &v);
-    CHECK(h.last.island.w >= 68);              /* idle pill fits "EN-US" */
+    CHECK(h.last.island.w > 38);               /* the compact indicator widens for "EN-US" */
+    CHECK(h_ink(&h, h.last.idle, v.palette.accent_text, 60).n > 20);
+    CHECK(h_outside_pixels(&h) == 0);
     h_png(&h, "island-idle-en-us");
     h_free(&h);
 }
@@ -852,12 +873,15 @@ TEST(interface_scale_and_alignment) {
         ls_view v = view2(0, palette_dark(ACCENT_BLUE));
         v.scale = ks[i];
         h_settle(&h, &v);
-        CHECK_NEAR(h.last.island.h, 26 * ks[i], 0.05);
-        CHECK(h.last.island.w >= 68 * ks[i] - 0.05f);
-        ls_rectf pill = { h.last.idle.x + 3 * ks[i], 3 * ks[i], h.last.idle.w - 6 * ks[i], h.last.idle.h - 6 * ks[i] };
+        CHECK_NEAR(h.last.island.h, 19 * ks[i], 0.05);
+        CHECK(h.last.island.w >= 38 * ks[i] - 0.05f);
+        CHECK_NEAR(h.last.island_radius, 19 * ks[i], 0.05);
+        ls_rectf pill = h.last.idle;
         ink k = h_ink(&h, pill, v.palette.accent_text, 60);
         CHECK(k.n > 5);
-        CHECK(fabsf((k.y0 + k.y1 + 1) * 0.5f - (pill.y + pill.h / 2)) <= 1.0f);
+        CHECK(fabsf((k.y0 + k.y1 + 1) * 0.5f - LS_COLLAPSED_LABEL_Y * pill.h) <= 1.0f);
+        CHECK(fabsf((k.x0 + k.x1 + 1) * 0.5f - (pill.x + pill.w / 2)) <= 1.0f);
+        CHECK(h_outside_pixels(&h) == 0);
         h_png(&h, names[i]);
         h_expand(&h, &v);
         CHECK_NEAR(h.last.island.h, 46 * ks[i], 0.05);
@@ -961,7 +985,7 @@ TEST(suggestion_buttons) {
     h_run_until_idle(&h, &v);
     CHECK(h.last.notice_progress < 0.001f);
     CHECK(h.last.state == LS_ISLAND_IDLE);
-    CHECK_NEAR(h.last.island.w, 68, 0.05);
+    CHECK_NEAR(h.last.island.w, 38, 0.05);
     h_free(&h);
 }
 
@@ -1009,6 +1033,186 @@ TEST(feedback_is_brief_and_click_through) {
     v.notice.icon = LS_FEEDBACK_UNDO;
     h_settle(&h, &v);
     h_png(&h, "island-feedback-undo");
+    h_free(&h);
+}
+
+/* ---------------- Phase 05: visibility modes and language feedback ---------------- */
+
+static int h_drawn_pixels(harness *h) {
+    int n = 0;
+    for (int i = 0; i < h->w * h->h; i++) if (h->px[(size_t)i * 4 + 3] > 0) n++;
+    return n;
+}
+
+TEST(suggestions_only_draws_nothing_and_takes_no_input) {
+    harness h;
+    CHECK(h_init(&h, 1.0f));
+    ls_view v = view2(0, palette_dark(ACCENT_BLUE));
+    v.indicator_hidden = true;
+    h_settle(&h, &v);
+    CHECK(h.last.empty);                                     /* the host hides the window */
+    CHECK(!h.last.interactive);
+    CHECK(h.last.island.w < 0.5f && h.last.idle.w < 0.5f);   /* an empty region */
+    CHECK(h_drawn_pixels(&h) == 0);
+    CHECK(h.last.state == LS_ISLAND_HIDDEN);
+    /* no ordinary hover activation, whatever the pointer does */
+    h_hover_island(&h);
+    h_frames(&h, &v, 2.0f);
+    CHECK(!h.last.interactive && h.last.progress < 0.001f && h.last.empty);
+    h_button(&h, CUI_MOUSE_LEFT, true);
+    h_frames(&h, &v, 0.2f);
+    h_button(&h, CUI_MOUSE_LEFT, false);
+    h_frames(&h, &v, 0.2f);
+    CHECK(!h.last.interactive && h.last.clicked == -1 && h.last.empty);
+    /* nothing to draw: no frames requested */
+    CHECK(!cui_needs_redraw(h.ui) && cui_next_wakeup(h.ui) < 0);
+    /* the activation shortcut alone does not open it (the host reveals the indicator first) */
+    v.open_request = true;
+    h_frames(&h, &v, 0.5f);
+    CHECK(h.last.empty && !h.last.interactive);
+    h_free(&h);
+}
+
+TEST(suggestion_appears_while_the_indicator_is_hidden) {
+    harness h;
+    CHECK(h_init(&h, 1.0f));
+    ls_view v = view2(0, palette_dark(ACCENT_BLUE));
+    v.indicator_hidden = true;
+    h_settle(&h, &v);
+    ls_view s = view_suggestion("sghl lk", "سلام من");
+    s.indicator_hidden = true;
+    h_frame(&h, &s, 1.0f / 60.0f);
+    CHECK(h.last.island.w < LS_NOTICE_MIN_WIDTH_DIP);        /* grows from the top edge, not from an indicator */
+    int bad = 0;
+    for (int i = 0; i < 40; i++) {
+        h_frame(&h, &s, 1.0f / 60.0f);
+        if (h_outside_pixels(&h) != 0 || h.last.island.y != 0.0f) bad++;
+    }
+    CHECK(bad == 0);
+    h_settle(&h, &s);
+    CHECK(h.last.state == LS_ISLAND_SUGGESTION && h.last.interactive && !h.last.empty);
+    CHECK(h.last.island.w >= LS_NOTICE_MIN_WIDTH_DIP - 0.5f);
+    /* the switcher is not drawn under it: no accent pill at the top center */
+    ink acc = h_ink(&h, (ls_rectf){ h.cw / 2 - 19, 0, 38, 19 }, ACCENT_BLUE, 12);
+    CHECK(acc.n == 0);
+    /* RTL preview, right aligned */
+    float nx = h.last.island.x;
+    ink k = h_ink(&h, (ls_rectf){ nx, 54, h.last.island.w, 24 }, s.palette.text, 60);
+    CHECK(k.n > 20 && k.x1 / h.scale > nx + h.last.island.w - LS_NOTICE_PAD_DIP - 3);
+    h_png(&h, "island-suggestion-indicator-hidden");
+    /* Apply works as usual */
+    float nr = nx + h.last.island.w, by = h.last.island.h - 12 - 14;
+    h_point(&h, nr - LS_NOTICE_PAD_DIP - 20, by);
+    h_frame(&h, &s, 1.0f / 60.0f);
+    h_button(&h, CUI_MOUSE_LEFT, true);
+    h_frame(&h, &s, 1.0f / 60.0f);
+    h_button(&h, CUI_MOUSE_LEFT, false);
+    h_frame(&h, &s, 1.0f / 60.0f);
+    CHECK(h.last.apply);
+    /* the lifecycle ends: back to nothing at all */
+    h_away(&h);
+    h_run_until_idle(&h, &v);
+    CHECK(h.last.empty && !h.last.interactive && h_drawn_pixels(&h) == 0);
+    /* feedback while hidden: shown, click-through, then gone */
+    ls_view f = view2(1, palette_dark(ACCENT_BLUE));
+    f.indicator_hidden = true;
+    f.notice.kind = LS_NOTICE_RESULT; f.notice.message = "Corrected to FA"; f.notice.success = true;
+    h_settle(&h, &f);
+    CHECK(h.last.state == LS_ISLAND_FEEDBACK && !h.last.interactive && !h.last.empty);
+    h_run_until_idle(&h, &v);
+    CHECK(h.last.empty);
+    h_free(&h);
+}
+
+TEST(temporary_reveal_returns_to_the_hidden_mode) {
+    harness h;
+    CHECK(h_init(&h, 1.0f));
+    ls_view v = view2(0, palette_dark(ACCENT_BLUE));
+    v.indicator_hidden = true;                               /* Suggestions only (or Hidden) */
+    h_settle(&h, &v);
+    CHECK(h.last.empty);
+    /* the host reveals: the indicator for this interaction, opened by the shortcut */
+    v.indicator_hidden = false;
+    v.open_request = true;
+    h_frame(&h, &v, 1.0f / 60.0f);
+    CHECK(h.last.interactive && !h.last.empty);
+    h_frames(&h, &v, 0.5f);
+    CHECK(h.last.progress > 0.95f);
+    h_hover_island(&h);
+    h_frames(&h, &v, 0.3f);
+    h_away(&h);
+    h_run_until_idle(&h, &v);
+    CHECK(h.last.state == LS_ISLAND_IDLE && h.last.progress < 0.001f && !h.last.interactive);
+    /* closed again: the configured mode comes back */
+    v.indicator_hidden = true;
+    h_frame(&h, &v, 1.0f / 60.0f);
+    CHECK(h.last.empty && !h.last.interactive);
+    h_free(&h);
+}
+
+TEST(language_change_emphasis_is_subtle) {
+    harness h;
+    CHECK(h_init(&h, 1.0f));
+    ls_view v = view2(0, palette_dark(ACCENT_BLUE));
+    h_settle(&h, &v);
+    ls_rectf before = h.last.island;
+    int a0 = h_px(&h, h_idle_probe_x(&h), 3)[3];
+    v.active = 1;                                            /* a verified change: new label ... */
+    v.emphasis = true;                                       /* ... and a brief emphasis */
+    int frames = 0;
+    while (frames < 120) { h_frame(&h, &v, 1.0f / 60.0f); frames++; if (!cui_needs_redraw(h.ui)) break; }
+    int a1 = h_px(&h, h_idle_probe_x(&h), 3)[3];
+    printf("    emphasis: fill alpha %d -> %d in %d frames\n", a0, a1, frames);
+    CHECK(frames > 3);                                       /* animated */
+    CHECK(a1 > a0 + 20 && a1 >= 250);
+    CHECK(h.last.state == LS_ISLAND_IDLE && !h.last.interactive && h.last.progress < 0.001f);   /* never expands, no input */
+    CHECK_NEAR(h.last.island.w, before.w, 0.01);             /* same shape, same region */
+    CHECK_NEAR(h.last.island.h, before.h, 0.01);
+    CHECK(h_ink(&h, h.last.idle, v.palette.accent_text, 60).n > 10);   /* FA is shown */
+    CHECK(h_outside_pixels(&h) == 0);
+    h_png(&h, "island-language-feedback");
+    v.emphasis = false;
+    h_run_until_idle(&h, &v);
+    CHECK(abs(h_px(&h, h_idle_probe_x(&h), 3)[3] - a0) <= 2);
+    CHECK(!cui_needs_redraw(h.ui));
+    /* reduced motion: the emphasis switches without animating */
+    v.palette.reduced_motion = true;
+    v.emphasis = true;
+    h_frame(&h, &v, 1.0f / 60.0f);
+    CHECK(h_px(&h, h_idle_probe_x(&h), 3)[3] >= 250);
+    CHECK(!cui_needs_redraw(h.ui));
+    v.emphasis = false;
+    h_frame(&h, &v, 1.0f / 60.0f);
+    CHECK(abs(h_px(&h, h_idle_probe_x(&h), 3)[3] - a0) <= 2);
+    /* a hidden indicator is never emphasized */
+    v.indicator_hidden = true;
+    v.emphasis = true;
+    h_frames(&h, &v, 0.3f);
+    CHECK(h.last.empty && h.last.emphasis < 0.001f);
+    h_free(&h);
+}
+
+TEST(brief_language_display_is_click_through) {
+    harness h;
+    CHECK(h_init(&h, 1.0f));
+    /* how the host draws the Suggestions only language display: the compact
+     * indicator with hover activation off and click-through on */
+    ls_view v = view2(1, palette_dark(ACCENT_BLUE));
+    v.emphasis = true;
+    v.interaction_set = true;
+    ls_interaction_defaults(&v.interaction);
+    v.interaction.method = LS_ACTIVATE_SHORTCUT;
+    v.interaction.click_through = true;
+    h_settle(&h, &v);
+    CHECK(!h.last.empty && !h.last.interactive);
+    h_hover_island(&h);
+    h_frames(&h, &v, 1.0f);
+    CHECK(!h.last.interactive && h.last.progress < 0.001f);
+    h_button(&h, CUI_MOUSE_LEFT, true);
+    h_frame(&h, &v, 1.0f / 60.0f);
+    h_button(&h, CUI_MOUSE_LEFT, false);
+    h_frame(&h, &v, 1.0f / 60.0f);
+    CHECK(h.last.clicked == -1 && !h.last.interactive);
     h_free(&h);
 }
 
@@ -1243,27 +1447,86 @@ TEST(settings_page_change_leaves_no_stale_highlight) {
     h_free(&x.h);
 }
 
+static void s_click(sharness *x, float px, float py) {
+    cui_input_mouse_move(x->h.ui, px, py);
+    s_frame(x, 1.0f);
+    cui_input_mouse_button(x->h.ui, CUI_MOUSE_LEFT, true);
+    s_frame(x, 1.0f);
+    cui_input_mouse_button(x->h.ui, CUI_MOUSE_LEFT, false);
+    s_frame(x, 1.0f);
+}
+
 TEST(settings_switch_click_changes_the_setting) {
     sharness x;
     CHECK(s_init(&x, false));
     x.st.page = LS_PAGE_GENERAL;
     for (int i = 0; i < 6; i++) s_frame(&x, 1.0f);
-    /* click down the switch column: Start with Windows only asks the host; Show Dynamic Island changes the setting */
-    bool startup_asked = false, island_off = false;
-    for (float y = 90; y < 260 && !island_off; y += 3) {
-        cui_input_mouse_move(x.h.ui, 698, y);
-        s_frame(&x, 1.0f);
-        cui_input_mouse_button(x.h.ui, CUI_MOUSE_LEFT, true);
-        s_frame(&x, 1.0f);
-        cui_input_mouse_button(x.h.ui, CUI_MOUSE_LEFT, false);
-        s_frame(&x, 1.0f);
+    /* click down the switch column: Start with Windows only asks the host */
+    bool startup_asked = false;
+    for (float y = 90; y < 200 && !startup_asked; y += 3) {
+        s_click(&x, 698, y);
         if (x.res.startup_request) { CHECK(x.res.startup_value); startup_asked = true; }
-        if (!x.s.show_island) { island_off = true; CHECK(x.res.changed); }
     }
-    CHECK(startup_asked && island_off);
+    CHECK(startup_asked);
     CHECK(!x.info.startup_enabled);                 /* the page never claims startup changed by itself */
-    for (int i = 0; i < 3; i++) s_frame(&x, 1.0f);
-    s_png(&x, "settings-general-island-hidden");
+    /* Island visibility: three modes, clicked on their radio buttons from the bottom (Hidden) up */
+    int seen = 0;
+    bool changed_each = true;
+    for (float y = 430; y > 200 && seen != 7; y -= 3) {
+        int before = x.s.island_visibility;
+        s_click(&x, 265, y);
+        if (x.s.island_visibility != before) {
+            if (!x.res.changed) changed_each = false;
+            seen |= 1 << x.s.island_visibility;
+            if (x.s.island_visibility == LS_VIS_HIDDEN) {
+                for (int i = 0; i < 3; i++) s_frame(&x, 1.0f);
+                s_png(&x, "settings-general-island-hidden");
+                CHECK(x.s.island_last_visible == LS_VIS_ALWAYS);       /* hiding keeps the preferred mode */
+            }
+            if (x.s.island_visibility == LS_VIS_SUGGESTIONS) CHECK(x.s.island_last_visible == LS_VIS_SUGGESTIONS);
+        }
+    }
+    printf("    visibility modes chosen by clicking: %s%s%s\n", (seen & 1) ? "Always " : "", (seen & 2) ? "Suggestions " : "", (seen & 4) ? "Hidden" : "");
+    CHECK(seen == 7 && changed_each);
+    CHECK(ls_settings_validate(&x.s, false) == 0);
+    h_free(&x.h);
+}
+
+/* Behavior page: the Phase 05 rows change their settings; the subordinate
+ * switch follows Language change feedback. */
+TEST(settings_behavior_feedback_and_fullscreen_rows) {
+    sharness x;
+    CHECK(s_init(&x, true));
+    x.st.page = LS_PAGE_BEHAVIOR;
+    for (int i = 0; i < 6; i++) s_frame(&x, 1.0f);
+    cui_input_mouse_move(x.h.ui, 480, 300);
+    for (int i = 0; i < 40; i++) { cui_input_scroll(x.h.ui, 0, -3.0f); s_frame(&x, 1.0f); }
+    for (int i = 0; i < 60 && cui_needs_redraw(x.h.ui); i++) s_frame(&x, 1.0f);
+    s_png(&x, "settings-behavior-feedback-fullscreen");
+    bool lang_off = false, hidden_on = false, fs_off = false;
+    for (float y = 60; y < 560; y += 3) {
+        ls_settings before = x.s;
+        s_click(&x, 698, y);
+        if (before.lang_feedback && !x.s.lang_feedback) { lang_off = true; CHECK(x.res.changed); x.s.lang_feedback = true; s_frame(&x, 1.0f); }
+        if (!before.lang_feedback_hidden && x.s.lang_feedback_hidden) { hidden_on = true; CHECK(x.res.changed); }
+        if (before.hide_fullscreen && !x.s.hide_fullscreen) { fs_off = true; CHECK(x.res.changed); }
+        /* restore anything else the scan toggled (animations, feedback, ...) */
+        x.s.animations = true; x.s.feedback = true; x.s.click_through = true; x.s.drag_protection = true;
+    }
+    printf("    language feedback %s, when hidden %s, hide in fullscreen %s\n", lang_off ? "toggled" : "-", hidden_on ? "toggled" : "-", fs_off ? "toggled" : "-");
+    CHECK(lang_off && hidden_on && fs_off);
+    /* with Language change feedback off, its subordinate cannot be changed */
+    ls_settings_defaults(&x.s);
+    x.s.lang_feedback = false;
+    for (int i = 0; i < 4; i++) s_frame(&x, 1.0f);
+    bool sub_changed = false;
+    for (float y = 60; y < 560; y += 3) {
+        bool before = x.s.lang_feedback_hidden;
+        s_click(&x, 698, y);
+        if (x.s.lang_feedback) { x.s.lang_feedback = false; s_frame(&x, 1.0f); }   /* keep the main switch off */
+        if (x.s.lang_feedback_hidden != before) sub_changed = true;
+    }
+    CHECK(!sub_changed);
     h_free(&x.h);
 }
 
@@ -1316,6 +1579,11 @@ int main(int argc, char **argv) {
     RUN(suggestion_buttons);
     RUN(mixed_and_long_suggestions_stay_bounded);
     RUN(feedback_is_brief_and_click_through);
+    RUN(suggestions_only_draws_nothing_and_takes_no_input);
+    RUN(suggestion_appears_while_the_indicator_is_hidden);
+    RUN(temporary_reveal_returns_to_the_hidden_mode);
+    RUN(language_change_emphasis_is_subtle);
+    RUN(brief_language_display_is_click_through);
     RUN(vazirmatn_weights_and_persian_shaping);
     RUN(hugeicons_resource_has_every_role);
     RUN(settings_pages_render_light_and_dark);
@@ -1325,6 +1593,7 @@ int main(int argc, char **argv) {
     RUN(settings_navigation_by_click);
     RUN(settings_page_change_leaves_no_stale_highlight);
     RUN(settings_switch_click_changes_the_setting);
+    RUN(settings_behavior_feedback_and_fullscreen_rows);
     RUN(hotkey_combo_mapping);
     return TEST_SUMMARY();
 }
