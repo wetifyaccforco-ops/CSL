@@ -1891,7 +1891,10 @@ static int realapp_main(void) {
                   "\"update.mode\":\"none\",\"security.workspace.trust.enabled\":false,\"workbench.tips.enabled\":false,"
                   "\"editor.unicodeHighlight.ambiguousCharacters\":false,\"editor.unicodeHighlight.invisibleCharacters\":false,"
                   /* Copy with nothing selected copies nothing (by default VS Code copies the whole line) */
-                  "\"editor.emptySelectionClipboard\":false,\"workbench.secondarySideBar.defaultVisibility\":\"hidden\",\"chat.disableAIFeatures\":true}", f);
+                  "\"editor.emptySelectionClipboard\":false,"
+                  /* Monaco gives its text to UI Automation only in screen reader mode; with the default
+                     (auto) the editor exposes an empty text, and CSL refuses (run 47214600785) */
+                  "\"editor.accessibilitySupport\":\"on\",\"workbench.secondarySideBar.defaultVisibility\":\"hidden\",\"chat.disableAIFeatures\":true}", f);
             fclose(f);
         }
         swprintf(file, MAX_PATH, L"%s\\note.txt", dir);

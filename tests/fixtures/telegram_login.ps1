@@ -155,36 +155,88 @@ $switched = (Text) -match 'test environment'
 Log ("test environment toast seen: {0}" -f [bool]$switched)
 Keys '{ESC}'
 Step '5-back'
-# the QR step goes on to the phone number step on Enter
-Keys '{ENTER}'
+
+function Val($e) { try { $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { '?' } }
+function Invoke-El($e) {
+    try { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { ClickEl $e }
+    Start-Sleep -Milliseconds 500
+}
+# waits up to $sec seconds for the window text to match (or, with -Not, to stop matching)
+function WaitText($pattern, $sec, [switch]$Not) {
+    $t0 = Get-Date
+    while (((Get-Date) - $t0).TotalSeconds -lt $sec) {
+        $hit = ((Text) -join ' | ') -match $pattern
+        if ($hit -xor $Not) { return $true }
+        Start-Sleep -Milliseconds 400
+    }
+    return $false
+}
+
+# QR screen -> phone number screen: its "Log in using phone number" link
+if (-not (WaitText 'Your Phone Number' 2)) {
+    $link = Find '^Log in using phone number$' $null
+    if ($link) { Log ('phone login link: ' + (Describe $link)); Invoke-El $link } else { Log 'phone login link not found; pressing Enter'; Keys '{ENTER}' }
+}
+if (-not (WaitText 'Your Phone Number' 10)) {
+    Step '6-phone'
+    Finish ("BLOCKED the phone number screen was not reached (window names: {0})" -f (((Text) -join ' | ') -replace '\s+', ' ').Substring(0, [Math]::Min(400, ((Text) -join ' | ').Length)))
+}
 Step '6-phone'
 
 $tries = 0
 $ready = $false
+$why = ''
 while (-not $ready -and $tries -lt 3) {
     $tries++
     $dc = 2
     $num = '{0:D4}' -f (Get-Random -Minimum 1000 -Maximum 9999)
+    $full = "99966$dc$num"
     $code = Find '^Country code$' 'Edit'
     $phone = Find '^Phone number$' 'Edit'
-    Log ("phone fields: code {0}, number {1}" -f [bool]$code, [bool]$phone)
-    if ($code) { try { $code.SetFocus() } catch { ClickEl $code } }
-    elseif ($phone) { try { $phone.SetFocus() } catch { ClickEl $phone }; Keys '+{TAB}' }
+    Log ("try {0}: number +{1}; fields: country code {2}, phone {3}" -f $tries, $full, [bool]$code, [bool]$phone)
+    if (-not $code -or -not $phone) { $why = 'the phone number fields were not found'; break }
+    # whole number into the country code field: Telegram moves the digits past
+    # the longest known code into the phone field itself
+    Invoke-El $code; try { $code.SetFocus() } catch { }
     Keys '^a{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}'
-    Keys "99966$dc$num"
+    Keys $full
+    $got = ((Val $code) + (Val $phone)) -replace '[^0-9]', ''
+    Log ("fields now: country code '{0}', phone '{1}'" -f (Val $code), (Val $phone))
+    if ($got -ne $full) {
+        # fall back: test country code 999 typed alone, the rest in the phone field
+        Invoke-El $code; try { $code.SetFocus() } catch { }
+        Keys '^a{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}'
+        Keys '999'
+        Invoke-El $phone; try { $phone.SetFocus() } catch { }
+        Keys '^a{BACKSPACE}'
+        Keys "66$dc$num"
+        $got = ((Val $code) + (Val $phone)) -replace '[^0-9]', ''
+        Log ("fields after the fallback: country code '{0}', phone '{1}'" -f (Val $code), (Val $phone))
+    }
     Step "7-number-$tries"
-    Keys '{ENTER}'
-    Start-Sleep -Seconds 4
+    if ($got -ne $full) { $why = "the number could not be entered (fields read '$got')"; break }
+    $next = Find '^Next$' $null
+    if ($next) { Invoke-El $next } else { Keys '{ENTER}' }
+    if (-not (WaitText 'Your Phone Number' 12 -Not)) {
+        Step "8-code-$tries"
+        $names = ((Text) -join ' | ')
+        if ($names -match 'FLOOD|too many|Too many') { Finish "BLOCKED Telegram's test environment refused the sign-in (rate limit): $($names.Substring(0, [Math]::Min(300, $names.Length)))" }
+        $why = "Telegram stayed on the phone number screen after Next (window names: $($names.Substring(0, [Math]::Min(300, $names.Length))))"
+        continue
+    }
     Step "8-code-$tries"
-    $names = (Text) -join ' | '
+    $names = ((Text) -join ' | ')
     if ($names -match 'FLOOD|too many|Too many') { Finish "BLOCKED Telegram's test environment refused the sign-in (rate limit): $($names.Substring(0, [Math]::Min(300, $names.Length)))" }
     Keys ("$dc" * 5)
     Start-Sleep -Seconds 5
     Step "9-after-code-$tries"
-    $names = (Text) -join ' | '
+    $names = ((Text) -join ' | ')
     if ($names -match 'password|Password|cloud password') {
         Log 'this test number has a cloud password set by someone else; trying another number'
-        Keys '{ESC}'; Start-Sleep -Seconds 2; Keys '{ESC}'; Start-Sleep -Seconds 2
+        $why = 'every test number tried had a cloud password'
+        $back = Find '^Go back$' $null
+        for ($b = 0; $b -lt 2; $b++) { if ($back) { Invoke-El $back } else { Keys '{ESC}' }; Start-Sleep -Seconds 2; $back = Find '^Go back$' $null }
+        WaitText 'Your Phone Number' 8 | Out-Null
         continue
     }
     if ($names -match 'first name|First name|Your info|Sign up|sign up') {
@@ -192,15 +244,18 @@ while (-not $ready -and $tries -lt 3) {
         Keys 'CSL'; Keys '{TAB}'; Keys 'Acceptance'; Keys '{ENTER}'
         Start-Sleep -Seconds 4
         Step "10-signup-$tries"
-        $names = (Text) -join ' | '
+        $names = ((Text) -join ' | ')
         if ($names -match 'Terms of Service|Accept|AGREE|Agree') {
             $acc = Find '^(Accept|AGREE|Agree|ACCEPT)$' $null
-            if ($acc) { ClickEl $acc } else { Keys '{ENTER}' }
+            if ($acc) { Invoke-El $acc } else { Keys '{ENTER}' }
             Start-Sleep -Seconds 4
         }
     }
-    $ready = $true
+    # signed in once the sign-in screens are gone
+    if (WaitText 'Your Phone Number|Enter code|Check your Telegram|Your Info|Cloud password' 15 -Not) { $ready = $true }
+    else { $why = "the sign-in screens did not close (window names: $((((Text) -join ' | ')).Substring(0, [Math]::Min(300, ((Text) -join ' | ').Length))))" }
 }
+if (-not $ready) { Step '11-not-signed-in'; Finish "BLOCKED not signed in to the test account after $tries tries: $why" }
 Start-Sleep -Seconds 4
 Step '11-signed-in'
 # Saved Messages (Ctrl+0); the composer takes the keyboard focus
