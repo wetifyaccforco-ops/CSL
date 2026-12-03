@@ -427,6 +427,7 @@ static void diagnose(void) {
     printf("      CSL: uia fail %d (detail %d), replace %d, undo %d, manual %d, uia calls %d, timeouts %d, max %d ms\n",
            (int)csl_diag(0), (int)csl_diag(1), (int)csl_diag(2), (int)csl_diag(3), (int)csl_diag(4), (int)csl_diag(5),
            (int)csl_diag(6), (int)csl_diag(7));
+    printf("      CSL: manual probe exit %d, selection letters %d, late carets %d\n", (int)csl_diag(8), (int)csl_diag(9), (int)csl_diag(10));
     ls_editor e;
     if (!ls_editor_probe(&e)) { printf("      probe: no foreground control\n"); return; }
     printf("      probe: class %ls kind %d tier %d type '%s' uia type %d editable %d readonly %d password %d restricted %d code %d rid %d\n",
@@ -449,10 +450,10 @@ static void diagnose(void) {
  * the matrix
  * --------------------------------------------------------------------- */
 
-enum { CAP_MANUAL, CAP_MANUAL_FA_EN, CAP_MULTILINE, CAP_REPLACE, CAP_SURROUND, CAP_FORMAT, CAP_CARET, CAP_UNDO, CAP_LAYOUT,
+enum { CAP_DETECT, CAP_SWITCH, CAP_MANUAL, CAP_MANUAL_FA_EN, CAP_MULTILINE, CAP_REPLACE, CAP_SURROUND, CAP_FORMAT, CAP_CARET, CAP_UNDO, CAP_LAYOUT,
        CAP_FOCUS, CAP_NO_SUBMIT, CAP_SMART, CAP_AGGREGATED, CAP_ACCEPT, CAP_SECURE, CAP_STALE, CAP_AUTO, CAP_COUNT };
 static const char *const CAP_NAMES[CAP_COUNT] = {
-    "Manual EN->FA", "Manual FA->EN", "Multi-line", "Exact-range replacement", "Surroundings kept", "Formatting kept",
+    "Layout detection", "Ordinary layout switching", "Manual EN->FA", "Manual FA->EN", "Multi-line", "Exact-range replacement", "Surroundings kept", "Formatting kept",
     "Caret continuation", "Undo", "Layout switched", "Focus kept", "No submit", "Smart observation", "Aggregated suggestion",
     "Suggestion accepted", "Secure refusal", "Stale/race refusal", "Automatic eligibility" };
 enum { R_NONE = 0, R_PASS, R_FAIL, R_NOTRUN, R_UNSUP };
@@ -572,7 +573,9 @@ static void manual_case(browser *b, const char *kind, bool shots) {
         bool undo = wait_value(w, undone, 3000, NULL, &st);
         if (!undo) { show("undo", &st); diagnose(); }
         CHECK(undo);
-        mark(r, CAP_UNDO, undo);
+        bool back = undo && wait_layout(browser_thread(w), g_en, 1500);   /* the layout from before the correction */
+        CHECK(!undo || back);
+        mark(r, CAP_UNDO, undo && back);
         CHECK(st.sub == 0 && GetForegroundWindow() == w);
     }
     pump(300);
@@ -590,13 +593,23 @@ static void manual_fa_en_case(browser *b, const char *kind, bool shots) {
     wait_layout(browser_thread(w), g_fa, 1500);
     fx_state st;
     send_hotkey(VK_SPACE);
-    bool fixed = wait_value(w, L"\u0633\u0644\u0627\u0645 API hello world", 4000, NULL, &st);
+    /* the selection ends the line: the trailing-space policy adds one space (as in every editor) */
+    bool fixed = wait_value(w, L"\u0633\u0644\u0627\u0645 API hello world ", 4000, NULL, &st);
     printf("    %-9s %-10s manual FA->EN (mixed): %s\n", bname(b), kind, fixed ? "corrected" : "NOT corrected");
     if (!fixed) { show("state", &st); diagnose(); }
     CHECK(fixed);
     bool layout = fixed && wait_layout(browser_thread(w), g_en, 1500);
     CHECK(!fixed || layout);
     mark(r, CAP_MANUAL_FA_EN, fixed && layout && st.sub == 0);
+    if (fixed) {
+        /* typing continues after the space, in English */
+        pump(150);
+        type_text(L"X");
+        bool cont = wait_value(w, L"\u0633\u0644\u0627\u0645 API hello world X", 2000, NULL, &st);
+        if (!cont) show("continuation", &st);
+        CHECK(cont);
+        mark(r, CAP_CARET, cont);
+    }
     if (shots && fixed) {
         pump(250);
         RECT wr;
@@ -677,6 +690,18 @@ static void smart_case(browser *b, const char *kind, const char *shot_pending, c
         CHECK(ok);
         mark(r, CAP_CARET, ok);
         if (shot_after) { pump(150); save_screen(shot_after, wr.left, 0, wr.right - wr.left, wr.bottom); }
+        if (ok) {
+            /* Instant Undo: the phrase as typed comes back, what followed stays */
+            pump(400);
+            send_hotkey(VK_BACK);
+            bool undo = wait_value(w, L"sghl lk nhvl thvsd ld k,dsl X", 3000, NULL, &st);
+            if (!undo) { show("undo", &st); diagnose(); }
+            CHECK(undo);
+            bool back = undo && wait_layout(browser_thread(w), g_en, 1500);
+            CHECK(!undo || back);
+            mark(r, CAP_UNDO, undo && back);
+            CHECK(st.sub == 0 && GetForegroundWindow() == w);
+        }
     }
     pump(1200);
     close_fixture(w);
@@ -733,6 +758,92 @@ static void unsupported_case(browser *b) {
     close_fixture(w);
 }
 
+static void mouse_move_abs(int x, int y) {
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    INPUT in;
+    memset(&in, 0, sizeof in);
+    in.type = INPUT_MOUSE;
+    in.mi.dx = (LONG)(((double)(x - vx) + 0.5) * 65535.0 / (double)(vw - 1));
+    in.mi.dy = (LONG)(((double)(y - vy) + 0.5) * 65535.0 / (double)(vh - 1));
+    in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    SendInput(1, &in, sizeof in);
+}
+
+static bool overlay_takes_input(void) { return g_ov && (GetWindowLongPtrW(g_ov, GWL_EXSTYLE) & WS_EX_TRANSPARENT) == 0; }
+
+static bool csl_shows(HKL hkl, double timeout) {
+    double t0 = now_ms();
+    uint32_t want = ls_kb_klid(hkl);
+    while (now_ms() - t0 < timeout) {
+        if ((uint32_t)csl_diag(11) == want) return true;
+        pump(20);
+    }
+    return false;
+}
+
+/* Ordinary language switching with a browser editor in front: the indicator
+ * follows the browser's layout, and a click on a layout in the island switches
+ * the browser (verified on its input thread) without taking the focus. */
+static void switch_case(browser *b, const char *kind) {
+    row *r = row_of(bname(b), kind);
+    int tag;
+    HWND w = open_fixture(b, kind, L"", -1, -1, &tag);
+    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); r->r[CAP_SWITCH] = R_NOTRUN; close_fixture(w); return; }
+    DWORD th = browser_thread(w);
+    /* 1. detection: a change made outside CSL (as with Alt+Shift) is shown */
+    bool det = wait_layout(th, g_en, 1500) && csl_shows(g_en, 1500);
+    ls_kb_request(w, g_fa);
+    det = det && wait_layout(th, g_fa, 1500) && csl_shows(g_fa, 1500);
+    ls_kb_request(w, g_en);
+    det = det && wait_layout(th, g_en, 1500) && csl_shows(g_en, 1500);
+    printf("    %-9s %-10s layout detection (external EN -> FA -> EN shown by the indicator): %s\n", bname(b), kind, det ? "yes" : "NO");
+    CHECK(det);
+    mark(r, CAP_DETECT, det);
+    /* 2. switching from the island: dwell to open it, click FA */
+    RECT box;
+    bool sw = false;
+    if (island_box(&box)) {
+        float sc = (float)GetDpiForWindow(g_ov) / 96.0f;
+        int cx = (box.left + box.right) / 2, cy = box.top + (box.bottom - box.top) / 2;
+        mouse_move_abs(cx, cy);
+        double t0 = now_ms();
+        while (now_ms() - t0 < 2500 && !overlay_takes_input()) pump(10);
+        pump(400);
+        ls_layout_list l;
+        ls_kb_enumerate(&l);
+        int fa = ls_kb_index_of(&l, g_fa);
+        if (overlay_takes_input() && fa >= 0 && island_box(&box)) {
+            int seg_x = box.left + ls_dip_to_px(7 + 77 * (float)fa + 4 * (float)fa + 38, sc), seg_y = box.top + ls_dip_to_px(23, sc);
+            click_at(seg_x, seg_y);
+            double ms = 0, c0 = now_ms();
+            sw = wait_layout(th, g_fa, 1500);
+            ms = now_ms() - c0;
+            printf("    %-9s %-10s click on FA in the island: browser thread layout %s in %.0f ms\n", bname(b), kind, sw ? "FA" : "NOT switched", ms);
+        } else {
+            printf("    %-9s %-10s the island did not open on dwell (takes input %d, fa index %d)\n", bname(b), kind, (int)overlay_takes_input(), fa);
+        }
+        mouse_move_abs(box.left - 300, 700);
+        pump(400);
+    }
+    fx_state st;
+    fx_read(w, &st);
+    bool kept = GetForegroundWindow() == w && st.f == 1 && st.sub == 0;
+    /* the user keeps typing without clicking: a physical key gives a Persian letter */
+    bool typed = false;
+    if (sw && kept) {
+        press('A');
+        typed = wait_value(w, L"\u0634", 1500, NULL, &st);
+        if (!typed) show("typed after the switch", &st);
+    }
+    printf("    %-9s %-10s ordinary switch: %s, focus %s, typing %s\n", bname(b), kind, sw ? "verified" : "FAILED", kept ? "kept" : "LOST",
+           typed ? "Persian" : "NOT Persian");
+    CHECK(sw && kept && typed);
+    mark(r, CAP_SWITCH, sw && kept && typed);
+    mark(r, CAP_FOCUS, kept);
+    close_fixture(w);
+}
+
 /* A pending suggestion must never be applied after the text, the element or the focus changed. */
 static void race_case(browser *b, const char *kind, WORD hook, const char *what) {
     row *r = row_of(bname(b), kind);
@@ -754,8 +865,14 @@ static void race_case(browser *b, const char *kind, WORD hook, const char *what)
     RECT box;
     island_box(&box);
     fx_state before, after;
+    fx_state start;
+    fx_read(w, &start);
     press(hook);                                    /* the page changes under the suggestion */
-    pump(80);
+    /* the change is on the page before Apply is clicked (the title lags the DOM) */
+    double c0 = now_ms();
+    do { pump(10); fx_read(w, &before); }
+    while (hook == VK_F9 && now_ms() - c0 < 1000 && !wcscmp(before.v, start.v));
+    if (hook != VK_F9) pump(80);
     fx_read(w, &before);
     click_at(box.right - 34, box.bottom - 26);       /* Apply at once */
     pump(1500);
@@ -806,6 +923,8 @@ static void run_browser(browser *b, bool full) {
         race_case(b, "textarea", VK_F10, "editor rebuilt");
         race_case(b, "pm", VK_F10, "editor rebuilt");
         race_case(b, "two", VK_F8, "focus moved");
+        switch_case(b, "textarea");
+        switch_case(b, "pm");
     } else {
         manual_case(b, "input", false);
         manual_case(b, "pm", false);
@@ -820,6 +939,40 @@ static void run_browser(browser *b, bool full) {
     GetProcessMemoryInfo(g_csl.hProcess, (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof pmc);
     printf("    CSL during the %s pass: %.0f ms CPU over %.1f s, handles %lu -> %lu, working set %.2f MB, private %.2f MB\n",
            b->name, cpu1 - cpu0, (w1 - w0) / 1000.0, h0, h1, pmc.WorkingSetSize / 1048576.0, pmc.PrivateUsage / 1048576.0);
+}
+
+/* Repeated corrections and undos in one editor: CSL's handles stay flat
+ * (no per-operation leak of COM objects, events or threads). */
+static void steady_state(browser *b) {
+    int tag;
+    HWND w = open_fixture(b, "input", L"hello sghl lk world", 6, 13, &tag);
+    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); close_fixture(w); return; }
+    fx_state st;
+    wchar_t want[128];
+    swprintf(want, 128, L"hello %s world", FA_SALAM_MAN);
+    DWORD h_first = 0, h_last = 0;
+    int done = 0;
+    for (int i = 0; i < 12; i++) {
+        send_hotkey(VK_SPACE);
+        if (!wait_value(w, want, 4000, NULL, &st)) break;
+        pump(400);
+        send_hotkey(VK_BACK);
+        if (!wait_value(w, L"hello sghl lk world", 4000, NULL, &st)) break;
+        pump(300);
+        ls_kb_request(w, g_en);
+        wait_layout(browser_thread(w), g_en, 1000);
+        key(VK_SHIFT, false);
+        for (int k = 0; k < 7; k++) { press(VK_LEFT); pump(20); }
+        key(VK_SHIFT, true);
+        pump(300);
+        done++;
+        if (i == 1) GetProcessHandleCount(g_csl.hProcess, &h_first);
+    }
+    GetProcessHandleCount(g_csl.hProcess, &h_last);
+    printf("    %s: %d correction+undo cycles in one editor; CSL handles after cycle 2: %lu, after cycle %d: %lu\n", b->name, done, h_first, done, h_last);
+    CHECK(done == 12);
+    CHECK(done < 12 || h_last <= h_first + 8);
+    close_fixture(w);
 }
 
 static void idle_with_browser(browser *b) {
@@ -929,9 +1082,21 @@ int wmain(int argc, wchar_t **argv) {
     printf("LangSwitch.exe started (Smart Suggestions on)\n");
     pump(800);
 
-    if (chrome.found) { run_browser(&chrome, true); idle_with_browser(&chrome); browser_quit(&chrome); }
+    if (chrome.found) {
+        run_browser(&chrome, true); idle_with_browser(&chrome); steady_state(&chrome); browser_quit(&chrome);
+        pump(2000);
+        DWORD h = 0;
+        GetProcessHandleCount(g_csl.hProcess, &h);
+        printf("    CSL handles after Chrome quit: %lu\n", h);
+    }
     else { NOT_RUN("Google Chrome is not installed"); row_of("Chrome", "all")->r[CAP_MANUAL] = R_NOTRUN; }
-    if (edge.found) { run_browser(&edge, true); idle_with_browser(&edge); browser_quit(&edge); }
+    if (edge.found) {
+        run_browser(&edge, true); idle_with_browser(&edge); steady_state(&edge); browser_quit(&edge);
+        pump(2000);
+        DWORD h = 0;
+        GetProcessHandleCount(g_csl.hProcess, &h);
+        printf("    CSL handles after Edge quit: %lu\n", h);
+    }
     else { NOT_RUN("Microsoft Edge is not installed"); row_of("Edge", "all")->r[CAP_MANUAL] = R_NOTRUN; }
     if (chrome_forced.found) { run_browser(&chrome_forced, false); browser_quit(&chrome_forced); }
 

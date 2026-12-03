@@ -87,13 +87,13 @@ static struct {
     int text_len;
     ls_replace_status rs;
     /* stats and diagnostics (codes only) */
-    int fail_at, fail_extra;
+    int fail_at, fail_prev, fail_extra, probe_exit;
     ls_uia_stats stats;
     LARGE_INTEGER qpf;
 } W;
 
 /* Where the last request failed (a code, never text), for diagnostics. */
-#define LS__FAIL(code) (W.fail_at = (code))
+#define LS__FAIL(code) (W.fail_prev = W.fail_at, W.fail_at = (code))
 
 /* ---------------------------------------------------------------------
  * hints (pure, also used by the tests)
@@ -171,6 +171,9 @@ static int ls__take_text(BSTR b, wchar_t *out, int cap) {
     SysFreeString(b);
     return r;
 }
+
+/* A count as two decimal digits for a diagnostic code (99: unknown, 98: more). */
+static int ls__code2(int n) { return n < 0 ? 99 : n > 97 ? 98 : n; }
 
 static int ls__clusters(const wchar_t *t, int n) { return ls_u16_cluster_count((const uint16_t *)t, n); }
 
@@ -398,15 +401,58 @@ static bool ls__sel_pos(ls__ctx *x, int *s, int *e) {
     return ok;
 }
 
+/* Two endpoints denote the same place: equal, or nothing between them. */
+static bool ls__same_place(IUIAutomationTextRange *a, enum TextPatternRangeEndpoint ea, IUIAutomationTextRange *b,
+                           enum TextPatternRangeEndpoint eb) {
+    bool ok = true;
+    int c = ls__cmp(a, ea, b, eb, &ok);
+    if (!ok) return false;
+    if (c == 0) return true;
+    return c < 0 ? ls__nothing_between(a, ea, b, eb) : ls__nothing_between(b, eb, a, ea);
+}
+
+/* The selection is exactly [s, e), checked by comparing it with that range
+ * (no offsets computed from the selection: a provider that re-renders its
+ * content may answer an offset walk differently while the place is the same). */
+static bool ls__sel_is(ls__ctx *x, int s, int e) {
+    IUIAutomationTextRange *sel = ls__selection_range(x->tp, x->doc);
+    if (!sel) return false;
+    IUIAutomationTextRange *r = ls__range_at(x->doc, s, e);
+    bool ok = r && ls__same_place(sel, TextPatternRangeEndpoint_Start, r, TextPatternRangeEndpoint_Start) &&
+              ls__same_place(sel, TextPatternRangeEndpoint_End, r, TextPatternRangeEndpoint_End);
+    ls__rel(r);
+    ls__rel(sel);
+    return ok;
+}
+
 /* Waits (bounded) until the selection is [s, e): providers apply it asynchronously. */
+static int g__last_a = -1, g__last_b = -1;
 static bool ls__wait_sel(ls__ctx *x, int s, int e, DWORD ms) {
     ULONGLONG t0 = GetTickCount64();
     for (;;) {
         int a = -1, b = -1;
         if (ls__sel_pos(x, &a, &b) && a == s && b == e) return true;
+        g__last_a = a; g__last_b = b;
+        if (ls__sel_is(x, s, e)) return true;
         if (GetTickCount64() - t0 >= ms) return false;
         Sleep(10);
     }
+}
+
+/* The text from position pos onwards, at most max characters (fewer at the
+ * end of the editor): *chars receives how many. Built the same way before and
+ * after a replacement, so the two readings are comparable. */
+static int ls__read_from(ls__ctx *x, int pos, int max, wchar_t *out, int cap, int *chars) {
+    *chars = 0;
+    IUIAutomationTextRange *p = ls__range_at(x->doc, pos, pos);
+    int m = 0, n = -1;
+    if (p && SUCCEEDED(IUIAutomationTextRange_MoveEndpointByUnit(p, TextPatternRangeEndpoint_End, TextUnit_Character, max, &m)) && m >= 0) {
+        *chars = m;
+        n = m ? ls__text_of(p, m, out, cap) : 0;
+        if (n == 0) out[0] = 0;
+    }
+    ls__rel(p);
+    return n;
 }
 
 /* ---------------------------------------------------------------------
@@ -419,10 +465,12 @@ static bool ls__op_probe(void) {
     e->kind = LS_EDITOR_NONE;
     e->tier = LS_TIER_D;
     e->type_name = "Unsupported control";
+    W.probe_exit = 0;
     IUIAutomationElement *el = NULL;
     if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &el)) || !el) {
         e->restricted = true;
         e->type_name = "Inaccessible (restricted or elevated)";
+        W.probe_exit = 1;
         return true;
     }
     int pid = 0, ctype = 0;
@@ -433,17 +481,17 @@ static bool ls__op_probe(void) {
               SUCCEEDED(IUIAutomationElement_get_CurrentHasKeyboardFocus(el, &focus)) &&
               SUCCEEDED(IUIAutomationElement_get_CurrentIsPassword(el, &pw));
     e->uia_type = ctype;
-    if (!ok) { e->restricted = true; e->type_name = "Inaccessible (restricted or elevated)"; ls__rel(el); return true; }
+    if (!ok) { e->restricted = true; e->type_name = "Inaccessible (restricted or elevated)"; W.probe_exit = 2; ls__rel(el); return true; }
     if ((DWORD)pid != e->pid) {
         /* the element must belong to the foreground application (Chromium may
          * report a helper process of the same executable) */
         wchar_t a[64], b[64];
         ls_process_exe((DWORD)pid, a, 64);
         ls_process_exe(e->pid, b, 64);
-        if (!a[0] || _wcsicmp(a, b) != 0) { e->type_name = "Not the foreground application"; ls__rel(el); return true; }
+        if (!a[0] || _wcsicmp(a, b) != 0) { e->type_name = "Not the foreground application"; W.probe_exit = 3; ls__rel(el); return true; }
     }
     e->rid_len = ls__rid(el, e->rid, LS_UIA_RID_MAX);
-    if (e->rid_len <= 0) { ls__rel(el); return true; }
+    if (e->rid_len <= 0) { W.probe_exit = 4; ls__rel(el); return true; }
 
     wchar_t fw[32], name[160], aid[96], help[160], aria[256], role[64], lct[64];
     BSTR b = NULL;
@@ -469,6 +517,7 @@ static bool ls__op_probe(void) {
         e->kind = LS_EDITOR_UIA;
         e->tier = LS_TIER_D;
         SecureZeroMemory(name, sizeof name);
+        W.probe_exit = 5;
         ls__rel(el);
         return true;
     }
@@ -476,6 +525,7 @@ static bool ls__op_probe(void) {
     /* 2. an editable text control with a TextPattern */
     if (ctype != LS__TYPE_EDIT && ctype != LS__TYPE_DOCUMENT && ctype != LS__TYPE_COMBO) {
         e->type_name = web ? "Web page element (not a text field)" : "Unsupported control";
+        W.probe_exit = 6;
         ls__rel(el);
         return true;
     }
@@ -483,6 +533,7 @@ static bool ls__op_probe(void) {
     IUIAutomationValuePattern *vp = NULL;
     if (FAILED(IUIAutomationElement_GetCurrentPatternAs(el, LS__PATTERN_TEXT, &LS_IID_TextPattern, (void **)&tp)) || !tp) {
         e->type_name = web ? "Web editor without text access" : "Editor without text access";
+        W.probe_exit = 7;
         ls__rel(el);
         return true;
     }
@@ -502,7 +553,7 @@ static bool ls__op_probe(void) {
         e->readonly = ro || !enabled || !focus;
     }
     e->editable = !e->readonly && !e->password;
-    if (!e->editable) { e->tier = LS_TIER_D; return true; }
+    if (!e->editable) { e->tier = LS_TIER_D; W.probe_exit = ro_known ? 9 : 8; return true; }
     wchar_t exe[64];
     ls_process_exe(e->pid, exe, 64);
     wchar_t roles[200];
@@ -512,6 +563,7 @@ static bool ls__op_probe(void) {
     e->can_get_selection = e->can_replace = e->can_verify = e->can_undo = true;
     e->can_observe = !e->code_context;
     e->tier = e->code_context ? LS_TIER_C : LS_TIER_B;
+    W.probe_exit = 10;
     return true;
 }
 
@@ -552,7 +604,7 @@ static bool ls__op_select(void) {
     if (!ls__open(&W.ed, &x)) return false;
     IUIAutomationTextRange *r = ls__range_at(x.doc, W.a, W.b);
     bool ok = r && SUCCEEDED(IUIAutomationTextRange_Select(r)) && ls__wait_sel(&x, W.a, W.b, LS__SETTLE_MS);
-    if (!ok && r) LS__FAIL(71);
+    if (!ok && r) { W.fail_extra = W.fail_at * 1000000 + (g__last_a < 0 ? 999 : g__last_a % 1000) * 1000 + (g__last_b < 0 ? 999 : g__last_b % 1000); LS__FAIL(71); }
     ls__rel(r);
     ls__close(&x);
     return ok;
@@ -682,20 +734,18 @@ static ls_replace_status ls__op_replace(void) {
     int bn = 0, an = 0, after_chars = 0, nn = 0;
     /* 1. the same selection holding the same text */
     int a = -1, b = -1;
-    if (!ls__sel_pos(&c, &a, &b) || a != x->start || b != x->end) { W.fail_extra = a * 10000 + b; LS__FAIL(51); goto done; }
+    if ((!ls__sel_pos(&c, &a, &b) || a != x->start || b != x->end) && !ls__sel_is(&c, x->start, x->end)) {
+        W.fail_extra = (a < 0 ? 9999 : a % 10000) * 10000 + (b < 0 ? 9999 : b % 10000);
+        LS__FAIL(51);
+        goto done;
+    }
     if (!ls__read_into(&c, x->start, x->end, now, LS_SEL_MAX + 1, &nn) || nn != x->len ||
         memcmp(now, x->text, (size_t)nn * sizeof(wchar_t)) != 0) { LS__FAIL(52); goto done; }
     /* 2. the text around it, to check it is untouched afterwards */
     int pre = x->start > LS__AROUND ? x->start - LS__AROUND : 0;
     if (!ls__read_into(&c, pre, x->start, before, (int)(sizeof before / sizeof before[0]), &bn)) { LS__FAIL(53); goto done; }
-    {
-        IUIAutomationTextRange *p = ls__range_at(c.doc, x->end, x->end);
-        int m = 0;
-        bool ok = p && SUCCEEDED(IUIAutomationTextRange_MoveEndpointByUnit(p, TextPatternRangeEndpoint_End, TextUnit_Character, LS__AROUND, &m));
-        if (ok) { after_chars = m; an = ls__text_of(p, m, after, (int)(sizeof after / sizeof after[0])); }
-        ls__rel(p);
-        if (!ok || an < 0) { LS__FAIL(54); goto done; }
-    }
+    an = ls__read_from(&c, x->end, LS__AROUND, after, (int)(sizeof after / sizeof after[0]), &after_chars);
+    if (an < 0) { LS__FAIL(54); goto done; }
     /* 3. line segments: the breaks must match and are never typed */
     int ko = ls__segments(x->text, x->len, so, 64), kw = ls__segments(with, wn, sw, 64);
     if (ko <= 0 || ko != kw) { W.fail_extra = ko * 100 + kw; LS__FAIL(55); st = LS_REPLACE_UNSUPPORTED; goto done; }
@@ -714,6 +764,7 @@ static ls_replace_status ls__op_replace(void) {
     }
     /* 5. each changed line, last first (earlier positions stay valid) */
     bool typed = false;
+    int caret_late = -1;
     for (int i = ko - 1; i >= 0; i--) {
         int ol = so[i].e - so[i].s, wl = sw[i].e - sw[i].s;
         if (ol == wl && !memcmp(x->text + so[i].s, with + sw[i].s, (size_t)ol * sizeof(wchar_t))) continue;
@@ -725,11 +776,29 @@ static ls_replace_status ls__op_replace(void) {
         bool ok = r && got == ol && (ol == 0 || !memcmp(now, x->text + so[i].s, (size_t)ol * sizeof(wchar_t)));
         if (ok) ok = SUCCEEDED(IUIAutomationTextRange_Select(r)) && ls__wait_sel(&c, sa, sb, LS__SETTLE_MS);
         ls__rel(r);
-        if (!ok || !ls__same_window(e)) { W.fail_extra = i * 100 + got; LS__FAIL(59); st = typed ? LS_REPLACE_UNVERIFIED : LS_REPLACE_TARGET_CHANGED; goto done; }
+        if (!ok || !ls__same_window(e)) { W.fail_extra = W.fail_at * 1000000 + i * 1000 + (got < 0 ? 999 : got); LS__FAIL(59); st = typed ? LS_REPLACE_UNVERIFIED : LS_REPLACE_TARGET_CHANGED; goto done; }
         if (!ls__type(with + sw[i].s, wl)) { LS__FAIL(60); st = LS_REPLACE_UNVERIFIED; goto done; }
         typed = true;
         int want = sa + ls__clusters(with + sw[i].s, wl);
-        if (!ls__wait_sel(&c, want, want, LS__SETTLE_MS)) { W.fail_extra = want; LS__FAIL(61); st = LS_REPLACE_UNVERIFIED; goto done; }
+        /* the caret after the typed text: a provider that re-renders may report
+         * it late; the text itself is verified below either way */
+        if (!ls__wait_sel(&c, want, want, LS__SETTLE_MS)) {
+            /* nothing else is selected or typed before this line's text is in place */
+            caret_late = want;
+            ULONGLONG t0 = GetTickCount64();
+            int got2 = -1;
+            for (;;) {
+                if (ls__read_into(&c, sa, want, now, LS_SEL_MAX + 1, &got2) && got2 == wl &&
+                    !memcmp(now, with + sw[i].s, (size_t)wl * sizeof(wchar_t))) break;
+                if (GetTickCount64() - t0 > LS__SETTLE_MS) {
+                    W.fail_extra = W.fail_at * 1000000 + (g__last_a < 0 ? 999 : g__last_a % 1000) * 1000 + (g__last_b < 0 ? 999 : g__last_b % 1000);
+                    LS__FAIL(61);
+                    st = LS_REPLACE_UNVERIFIED;
+                    goto done;
+                }
+                Sleep(15);
+            }
+        }
     }
     /* 6. verify: the new text in place, the surroundings unchanged */
     st = LS_REPLACE_UNVERIFIED;
@@ -741,15 +810,21 @@ static ls_replace_status ls__op_replace(void) {
             bool ok = ls__read_into(&c, x->start, new_end, now, LS_SEL_MAX + 1, &n1) && n1 == wn && !memcmp(now, with, (size_t)wn * sizeof(wchar_t)) &&
                       ls__read_into(&c, pre, x->start, chk, (int)(sizeof chk / sizeof chk[0]), &n2) && n2 == bn &&
                       !memcmp(chk, before, (size_t)bn * sizeof(wchar_t));
+            int ac = -1;
             if (ok) {
-                ok = ls__read_into(&c, new_end, new_end + after_chars, chk, (int)(sizeof chk / sizeof chk[0]), &n3) && n3 == an &&
-                     !memcmp(chk, after, (size_t)an * sizeof(wchar_t));
+                n3 = ls__read_from(&c, new_end, LS__AROUND, chk, (int)(sizeof chk / sizeof chk[0]), &ac);
+                ok = n3 == an && ac == after_chars && !memcmp(chk, after, (size_t)an * sizeof(wchar_t));
             }
             if (ok) { st = LS_REPLACE_OK; break; }
-            if (GetTickCount64() - t0 > LS__SETTLE_MS) { W.fail_extra = n1 * 10000 + n2 * 100 + (n3 < 0 ? 99 : n3); LS__FAIL(62); break; }
+            if (GetTickCount64() - t0 > LS__SETTLE_MS) {
+                W.fail_extra = ls__code2(n1) * 1000000 + ls__code2(n2) * 10000 + ls__code2(n3) * 100 + ls__code2(ac);
+                LS__FAIL(62);
+                break;
+            }
             Sleep(15);
         }
     }
+    if (st == LS_REPLACE_OK && caret_late >= 0) W.stats.caret_late++;
 done:
     SecureZeroMemory(now, sizeof now);
     SecureZeroMemory(before, sizeof before);
@@ -790,7 +865,7 @@ static DWORD WINAPI ls__worker(void *arg) {
         W.fail_at = W.fail_extra = 0;
         if (W.init_ok) {
             switch (op) {
-            case LS__OP_PROBE: W.ok = ls__op_probe(); break;
+            case LS__OP_PROBE: W.ok = ls__op_probe(); W.stats.probe_exit = W.probe_exit * 100000 + W.out_ed.uia_type % 100000; break;
             case LS__OP_SELECTION: W.ok = ls__op_selection(); break;
             case LS__OP_READ: W.ok = ls__op_read(); break;
             case LS__OP_SELECT: W.ok = ls__op_select(); break;

@@ -84,6 +84,9 @@ ls_lang ls_fix_layout_lang(const ls_layout *l) { return ls__lang_of(l); }
 
 /* ---- manual correction ---- */
 
+static int g_sel_diag;
+int ls_fix_selection_diag(void) { return g_sel_diag; }
+
 static void ls__preview(ls_fix *f, const char *from, int fn, const char *to, int tn) {
     int a = fn < (int)sizeof f->preview_from - 1 ? fn : (int)sizeof f->preview_from - 1;
     int b = tn < (int)sizeof f->preview_to - 1 ? tn : (int)sizeof f->preview_to - 1;
@@ -122,7 +125,13 @@ void ls_fix_manual(ls_fix *f, ls_lang target, const ls_layout_list *list, HKL cu
     memset(f, 0, sizeof *f);
     f->state = LS_FIX_DECLINED;
     if (!ls_lexicon_load()) { f->reason = "Language data missing"; return; }
-    if (!ls__eligible(f, NULL, false)) return;
+    if (!ls__eligible(f, NULL, false)) {
+        /* an accessible editor (a browser) may build its accessibility tree only
+         * when it is first asked: one more look, for an explicit request only */
+        if (f->ed.kind != LS_EDITOR_NONE || f->ed.password || f->ed.restricted || !f->ed.focus) return;
+        Sleep(200);
+        if (!ls__eligible(f, NULL, false)) return;
+    }
     bool got = f->ed.can_get_selection && ls_editor_get_selection(&f->ed, &f->sel);
     if (!got && f->ed.kind == LS_EDITOR_UIA) {
         /* a browser builds its accessibility tree when it is first asked: one more look */
@@ -133,6 +142,16 @@ void ls_fix_manual(ls_fix *f, ls_lang target, const ls_layout_list *list, HKL cu
     if (!got) { f->reason = "Cannot read the selection"; return; }
     if (f->sel.len == 0) { f->state = LS_FIX_NOTHING; f->reason = "Select text first"; return; }
 
+    {
+        /* for the tests: what kind of text was selected (counts only, never the text) */
+        int lat = 0, ar = 0;
+        for (int i = 0; i < f->sel.len; i++) {
+            wchar_t c = f->sel.text[i];
+            if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')) lat++;
+            else if (c >= 0x0600 && c <= 0x06FF) ar++;
+        }
+        g_sel_diag = (lat > 99 ? 99 : lat) * 1000000 + (ar > 99 ? 99 : ar) * 10000 + (f->sel.len > 9999 ? 9999 : f->sel.len);
+    }
     char in[LS_CORR_MAX];
     int n = ls__to_u8(f->sel.text, f->sel.len, in, LS_CORR_MAX, NULL);
     if (n <= 0) { f->reason = "Selection too long"; return; }

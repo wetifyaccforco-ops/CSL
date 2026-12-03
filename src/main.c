@@ -116,7 +116,7 @@ static struct {
     bool seen_password, seen_restricted, seen_code;
     const char *seen_type;
     HWINEVENTHOOK text2_hook, ia2_hook;
-    int diag_replace, diag_undo, diag_manual;   /* outcome codes for the tests (LS_WM_DIAG) */
+    int diag_replace, diag_undo, diag_manual, diag_probe;   /* outcome codes for the tests (LS_WM_DIAG) */
     char quiet_text[16];
     char platform[64];
     UINT pointer_ms;            /* current polling interval */
@@ -653,6 +653,11 @@ static void ls__fix_start(ls_lang target) {
     if (!t.valid || t.process == g.pid) { ls__show_result("No text field", false); return; }
     ls__clear_notice();
     ls_fix_manual(&g.fix, target, &g.layouts, t.hkl);
+    {
+        ls_uia_stats us;
+        ls_uia_get_stats(&us);
+        g.diag_probe = g.fix.ed.kind == LS_EDITOR_WIN32_EDIT ? -2 : us.probe_exit;
+    }
     ls__remember_editor(&g.fix.ed);
     g.diag_manual = (int)g.fix.state * 100 + ls__reason_code(g.fix.reason);
     g.fix.previous_hkl = t.hkl;
@@ -1212,7 +1217,10 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         /* outcome codes for the tests (no text): 0/1 the UI Automation adapter's last
          * failure point and detail, 2 the last replacement status + 1, 3 the last
          * undo reason, 4 the last manual correction state * 100 + reason, 5/6/7
-         * provider calls, timeouts and the longest call (ms) */
+         * provider calls, timeouts and the longest call (ms), 8 where the last manual
+         * probe ended * 100000 + control type, 9 letter counts of the last manual
+         * selection, 10 replacements whose caret was reported late, 11 the KLID of
+         * the layout the indicator shows for the foreground app */
         ls_uia_stats us;
         ls_uia_get_stats(&us);
         switch (wp) {
@@ -1224,6 +1232,10 @@ static LRESULT CALLBACK ls__tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case 5: return us.calls;
         case 6: return us.timeouts;
         case 7: return (LRESULT)us.max_ms;
+        case 8: return g.diag_probe;
+        case 9: return ls_fix_selection_diag();
+        case 10: return us.caret_late;
+        case 11: return (g.active >= 0 && g.active < g.layouts.count) ? (LRESULT)ls_kb_klid(g.layouts.items[g.active].hkl) : 0;
         default: return -1;
         }
     }

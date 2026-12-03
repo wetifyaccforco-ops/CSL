@@ -293,7 +293,7 @@ ls_replace_status ls_uia_replace(const ls_editor *e, const ls_selection *expect,
 void ls_uia_warm(void);
 void ls_uia_shutdown(void);
 /* Provider latency, for the measurements (no text). */
-typedef struct ls_uia_stats { long calls, timeouts, failures; double last_ms, max_ms, total_ms; int last_fail, last_extra; } ls_uia_stats;
+typedef struct ls_uia_stats { long calls, timeouts, failures, caret_late; double last_ms, max_ms, total_ms; int last_fail, last_extra, probe_exit; } ls_uia_stats;
 void ls_uia_get_stats(ls_uia_stats *out);
 
 /* Sensitive-field hints in an accessible name, id or description (lower
@@ -451,6 +451,8 @@ void ls_fix_set_trailing_space(bool on);
  * final_caret; a selection of exactly the corrected span is collapsed again. */
 void ls_fix_settle_caret(const ls_fix *f);
 ls_lang ls_fix_layout_lang(const ls_layout *l);
+/* Tests: letter counts and length of the last manual selection (never text). */
+int ls_fix_selection_diag(void);
 
 /* ======================================================================
  * Lexicon resource
