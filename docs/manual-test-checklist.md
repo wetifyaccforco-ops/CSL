@@ -28,7 +28,7 @@ language > Language & region), LangSwitch.exe started from any folder.
 | 16 | Resolution change, plug/unplug | Change resolution; disconnect a monitor | Capsule re-centers on a valid monitor | NOT RUN |
 | 17 | Sleep and resume | Sleep, wake, sign in | Capsule visible, correct layout | NOT RUN |
 | 18 | Explorer restart | Task Manager > restart Windows Explorer | Tray icon comes back | NOT RUN |
-| 19 | Tray menu | Hide, Show, Start with Windows on/off, Exit | Works; startup entry added/removed; icon removed on exit | NOT RUN |
+| 19 | Tray menu | Always visible / Suggestions only / Hidden, Exit; left-click the icon | Modes apply at once (current one checked); left-click toggles Hidden and the previous visible mode; icon removed on exit | NOT RUN |
 | 20 | Second instance | Start the exe again | No second capsule; the first one shows | NOT RUN |
 | 21 | Elevated app | Run Notepad as administrator, click FA | Switch is refused by Windows (UIPI); capsule keeps the real layout, no false highlight | NOT RUN |
 | 22 | Focus | Click segments repeatedly while typing | Focus never leaves the app | NOT RUN |
@@ -54,7 +54,7 @@ language > Language & region), LangSwitch.exe started from any folder.
 | 37 | Typing after FA->EN | Type Persian-layout `hello` as `اثممخ`, correct, keep typing ` world` in English | `hello world`; no merged words | NOT RUN |
 | 38 | Persian RTL caret | In Win11 Notepad, Persian sentence, correct a word in the middle | Caret right after the corrected word; next letters go there | NOT RUN |
 | 39 | Undo with separator | Ctrl+Alt+Backspace right after 36 | Original text, no extra space, caret back | NOT RUN |
-| 40 | Idle island | Look at the top of the screen | Small 68x26 island, active language only, translucent | NOT RUN |
+| 40 | Idle island | Look at the top of the screen | Compact accent semicircle, 38x19 DIP at 100%, flat top on the screen edge, active language only | NOT RUN |
 | 41 | Browser tabs under the island | Maximize Edge or Chrome; click, middle-click (close) and drag a tab that lies under the idle island | Each action reaches the browser exactly once; the island does not open | NOT RUN |
 | 42 | Title bar under the island | Drag a maximized window's title bar starting under the island | The window drags; the island stays idle | NOT RUN |
 | 43 | Quick pass | Move the pointer across the island without stopping | The island does not open | NOT RUN |
@@ -68,6 +68,30 @@ language > Language & region), LangSwitch.exe started from any folder.
 | 51 | Persistence | Change settings, exit from the tray, start again | Everything restored; `%LOCALAPPDATA%\CSL\settings.ini` holds no text | NOT RUN |
 | 52 | Reset | Settings > General > Reset, confirm | Defaults back, Start with Windows off, keyboards and Windows settings untouched | NOT RUN |
 | 53 | Quiet Mode | Pause for 15 minutes | No suggestions; switching and manual correction work; resumes by itself | NOT RUN |
-| 54 | Hidden island | Ctrl+Alt+H | Island hidden, suggestions paused; Ctrl+Alt+O still opens settings; Ctrl+Alt+H shows it again | NOT RUN |
-| 55 | Tray | Right-click the tray icon | Only Show/Hide Dynamic Island and Exit | NOT RUN |
+| 54 | Hidden island | Ctrl+Alt+H | Island hidden, suggestions paused; Ctrl+Alt+O still opens settings; Ctrl+Alt+H brings back the previous visible mode | NOT RUN |
+| 55 | Tray | Right-click the tray icon | Only the three Island visibility modes and Exit | NOT RUN |
 | 56 | DPI and monitors | 100-200% scaling, two monitors, negative coordinates, plug/unplug | Island and settings window crisp and placed inside the work area | NOT RUN |
+
+## Phase 05 Final Polish
+
+Automated coverage: `logic` and `ui` (every platform) and `native` (the real executable on the
+CI runner, see README > Tests). The rows below still need a person on a real Windows 11 desktop.
+
+| # | Scenario | Steps | Expected | Status |
+|---|---|---|---|---|
+| 57 | Compact idle EN / FA | Look at the idle indicator on EN, then FA, on bright and dark wallpapers, at 100%, 150%, 200% display scale and 75% / 150% interface scale | A small accent semicircle (38x19 DIP at 100%) at the very top edge, label centered and readable, about half the old area or less; EN-US widens without clipping | NOT RUN |
+| 58 | Idle opacity | Settings > Appearance: Idle opacity 35% and 100% | The semicircle gets lighter / solid; the label stays solid; the preview matches the real indicator | NOT RUN |
+| 59 | Click-through and activation | Click, drag and middle-click a browser tab under the semicircle; rest the pointer on it | Input reaches the tab exactly once; a deliberate rest opens the unchanged expanded island | NOT RUN |
+| 60 | Suggestions only | Settings > General > Suggestions only; work normally; click where the indicator was | No indicator, nothing at the top edge takes the click | NOT RUN |
+| 61 | Suggestion while hidden | Suggestions only, Smart correction Suggestions Only; type wrong-layout text in Notepad | The suggestion surface appears with Apply / Dismiss and Ctrl+Alt+Enter / Ctrl+Alt+Escape; after it (and its result) the top edge is empty again | NOT RUN |
+| 62 | Temporary reveal | Suggestions only or Hidden; press Ctrl+Alt+I, switch a language, leave | The island opens; after it closes the configured mode returns (Settings > General unchanged) | NOT RUN |
+| 63 | Visibility toggle | Suggestions only; Ctrl+Alt+H twice; exit and restart | Hidden, then Suggestions only again (not Always visible); the choice persists | NOT RUN |
+| 64 | Migration | Start this build with a settings.ini from the previous build with the island hidden | Island visibility is Hidden; with the island shown before, Always visible | NOT RUN |
+| 65 | Dark title bar | Theme Dark; exit CSL; start it; open Settings; close and reopen it; repeat with Light and System | The native title bar is dark (light) from the first frame on every open, with no light flash; changing the theme live still updates it; high contrast keeps the system colors | NOT RUN |
+| 66 | Language change feedback | Always visible; switch layouts with Win+Space and Alt+Shift | Each real change briefly brightens the indicator (~0.8 s); no expansion, focus change, sound or toast; nothing when the same layout is re-selected | NOT RUN |
+| 67 | Feedback with corrections | Ctrl+Alt+Space and Ctrl+Alt+Backspace in Notepad | The correction result shows; no extra language feedback, no loop | NOT RUN |
+| 68 | Brief display in Suggestions only | Suggestions only; turn on "Briefly show language changes when the indicator is hidden"; switch layouts; try to hover it | The indicator shows for about 0.8 s and hides; the pointer cannot open it and clicks pass through; with the option off nothing shows | NOT RUN |
+| 69 | Reduced motion | Windows animation effects off; switch layouts | The emphasis appears and disappears without animating | NOT RUN |
+| 70 | Fullscreen video | YouTube fullscreen (F in Edge or Chrome), a fullscreen media player, a PowerPoint slide show, a borderless or exclusive fullscreen game | The island disappears while fullscreen; no language feedback or suggestion over it; it comes back when fullscreen ends, with no replayed notifications | NOT RUN |
+| 71 | Maximized is not fullscreen | Maximize Edge, Notepad and VS Code (also with an auto-hidden taskbar) | The island stays visible | NOT RUN |
+| 72 | Hide in fullscreen off | Turn it off in Settings > Behavior; repeat 70 | The island stays as configured; Island visibility is never changed by fullscreen | NOT RUN |

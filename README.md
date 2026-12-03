@@ -56,8 +56,8 @@ package. The executable is **unsigned**: Windows SmartScreen may warn on first s
 
 ### Use
 
-- The idle island hangs from the top edge of the screen and shows only the active language. It
-  is **click-through**: clicks, middle-clicks and drags on browser tabs or title bars under it
+- The idle island is a compact **semicircle** (38 x 19 DIP at 100%) hanging from the top edge of
+  the screen, in the Windows accent, showing only the active language. It is **click-through**: clicks, middle-clicks and drags on browser tabs or title bars under it
   reach the application exactly as if the island were not there.
 - **Rest the pointer** on it for about half a second (Delayed Hover) to open it; passing over it,
   pressing a mouse button or dragging across it never opens it. Once open it shows every layout
@@ -75,24 +75,47 @@ package. The executable is **unsigned**: Windows SmartScreen may warn on first s
 - **Smart Suggestions** (Settings > Correction, off for a new installation): after a typing pause
   one suggestion appears in the island; nothing changes until you press Apply (or Ctrl+Alt+Enter;
   Ctrl+Alt+Escape dismisses). *Automatic* is locked (see Correction accuracy).
-- **Settings**: the settings button on the open island, or **Ctrl+Alt+O**. **Ctrl+Alt+I** opens the
-  island, **Ctrl+Alt+H** hides or shows it. All shortcuts can be changed in Settings > Shortcuts.
-- The tray icon has only *Show/Hide Dynamic Island* and *Exit*.
+- **Island visibility** (Settings > General, and the tray menu): *Always visible* (default),
+  *Suggestions only* (no indicator and no window during normal use; the island appears only for a
+  correction suggestion or its result) or *Hidden* (no island; Smart Suggestions pause; manual
+  correction, undo and settings keep working by shortcut). **Ctrl+Alt+H** or a click on the tray
+  icon switches between Hidden and your visible mode; **Ctrl+Alt+I** opens the island for a
+  moment in any mode, and the mode returns when it closes.
+- **Language change feedback**: when Windows reports a real layout change the compact indicator
+  briefly comes to full strength (about 800 ms; it never expands, takes focus or input, makes a
+  sound or a toast). In Suggestions only it can optionally show the indicator for a moment
+  (*Briefly show language changes when the indicator is hidden*, off by default).
+- **Hide in fullscreen** (on by default): while a fullscreen video, game or presentation is in
+  front, the island is hidden and smart observation pauses; it comes back when fullscreen ends.
+  A maximized window is not fullscreen.
+- **Settings**: the settings button on the open island, or **Ctrl+Alt+O**. All shortcuts can be
+  changed in Settings > Shortcuts.
+- The tray menu holds only the three Island visibility modes and *Exit*.
 
 ### Settings
 
-Seven pages: **General** (Start with Windows, Show Dynamic Island, Reset), **Appearance** (live
+Seven pages: **General** (Start with Windows, Island visibility, Reset), **Appearance** (live
 preview drawn by the real island renderer, interface scale 75-150%, idle and active opacity,
 System/Light/Dark theme, the Windows accent, Vazirmatn, Top Left/Center/Right position),
 **Behavior** (activation method and delay, collapse delay, idle click-through, drag protection,
-animations and their duration, correction feedback, Quiet Mode), **Correction** (Off / Suggestions
+animations and their duration, correction feedback, language change feedback and its
+Suggestions-only option, Hide in fullscreen, Quiet Mode), **Correction** (Off / Suggestions
 Only / Automatic - Locked, suggestion delay, trailing space, supported languages, privacy),
 **Shortcuts** (recorder per action with conflict checks and reset), **Applications** (the
 application you came from and whether it is supported, exclusion list), **About** (version,
 build, licenses, limitations). Changes apply at once and are saved automatically to
 `%LOCALAPPDATA%\CSL\settings.ini` (versioned, written atomically, debounced; a malformed file
 falls back to defaults). The first run takes over the previous version's smart mode and paused
-applications; a locked Automatic becomes Suggestions Only.
+applications; a locked Automatic becomes Suggestions Only. A version 1 file's `show_island`
+becomes `island_visibility` (shown: Always visible, hidden: Hidden); the file is version 2 now
+(`island_visibility`, `island_last_visible`, `language_feedback`, `language_feedback_hidden`,
+`hide_in_fullscreen`). Reset returns to Always visible, feedback on, its hidden-indicator
+option off, Hide in fullscreen on.
+
+The settings window's native title bar follows its theme from the first frame: the dark title
+bar attribute is applied to each new window right after it is created and before it is shown
+(previously the applied state was shared by all windows, so a reopened window kept a light
+title bar until the theme was changed).
 
 ### Correction (English and Persian only)
 
@@ -150,7 +173,12 @@ Windows accent.
 
 ### How it works
 
-**Island.** Idle: 68 x 26 DIP, 65% opacity, the active language on an accent pill. Open: 208 x 46
+**Island.** Idle: a 38 x 19 DIP semicircle (flat top at the work area's top edge, lower corner
+radius 19 = its height, zero top offset), filled with the accent at 0.55 + 0.45 x idle opacity
+(65% idle opacity: 84%), with the active language in Vazirmatn SemiBold 11 DIP centered
+horizontally and on 0.46 of the height (cap height); a longer label (EN-US) widens the flat part
+just enough to keep 2.5 DIP between the label and the curve. The native region is the same
+semicircle. Open: 208 x 46
 DIP for two layouts (padding 7, segments 77 x 32, gap 4, a 32 DIP settings button), 97% opacity,
 wider for more layouts; all lengths times the interface scale. Lower corners fully round, top
 corners square against the screen edge. Type: Vazirmatn (embedded; Regular body, Medium
@@ -218,7 +246,7 @@ its own CUI context and software renderer, created when it opens and destroyed w
 the island stays non-activating. One instance; closing it never exits CSL.
 
 **Tray and startup (`src/tray.c`).** `Shell_NotifyIcon` (v4), re-added on `TaskbarCreated` after
-Explorer restarts, removed on exit; the menu has only Show/Hide and Exit. Start with Windows (Settings > General) writes a quoted path to
+Explorer restarts, removed on exit; the menu has only the Island visibility modes and Exit. Start with Windows (Settings > General) writes a quoted path to
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LangSwitch` and deletes it when unticked. A
 named mutex (`Local\…`) keeps one instance; a second start asks the first to show and exits.
 
@@ -228,10 +256,10 @@ named mutex (`Local\…`) keeps one instance; a second start asks the first to s
 
 | Suite | What it checks |
 |---|---|
-| `logic` | labels, idle and open geometry at every interface scale, hit testing, DPI rounding 100-200%, top left/center/right placement incl. negative coordinates, the interaction state machine (every activation method, dwell never accumulating, presses and drags cancelling, ownership frozen mid-gesture, click-through off, suggestion and feedback), font metric parsing, the settings model (defaults, validation, locked Automatic, shortcut rules, INI round trip, malformed and unknown input, Quiet Mode), contrast, startup command |
-| `ui` | the real island drawn by CUI's software renderer with the embedded Vazirmatn and Hugeicons, at 5 DPI levels and 3 interface scales: optical label centering, idle/open opacity, quick pass, deliberate dwell, press and drag protection, activation methods, collapse and re-entry, settings button, suggestion surface with right-aligned Persian, feedback, typography weights and shaping, every icon; the settings window's seven pages in light and dark at 5 DPI levels, live preview, navigation and switches by click |
+| `logic` | labels, compact semicircular idle geometry (label clearance at 75-150%, DPI rounding) and open geometry at every interface scale, Island visibility (v1 migration, toggle keeping the preferred mode, persistence), the presence policy per mode, fullscreen detection (borderless, exclusive, maximized with and without an auto-hidden taskbar, captioned, shell state only as confirmation, desktop/own/hidden windows, failures) and its enter/exit transitions, language-change feedback (once per verified change, suppression without replay), per-window title bar state, hit testing, DPI rounding 100-200%, top left/center/right placement incl. negative coordinates, the interaction state machine (every activation method, dwell never accumulating, presses and drags cancelling, ownership frozen mid-gesture, click-through off, suggestion and feedback), font metric parsing, the settings model (defaults, validation, locked Automatic, shortcut rules, INI round trip, malformed and unknown input, Quiet Mode), contrast, startup command |
+| `ui` | the real island drawn by CUI's software renderer with the embedded Vazirmatn and Hugeicons, at 5 DPI levels and 3 interface scales: the compact semicircle (shape, no surrounding capsule, region radius), optical label centering, Suggestions only drawing nothing and taking no input, a suggestion and feedback while the indicator is hidden, temporary reveal, language-change emphasis (animated, reduced motion snaps, never expands), the click-through brief display, idle/open opacity, quick pass, deliberate dwell, press and drag protection, activation methods, collapse and re-entry, settings button, suggestion surface with right-aligned Persian, feedback, typography weights and shaping, every icon; the settings window's seven pages in light and dark at 5 DPI levels, live preview, navigation and switches by click |
 | `correct` | layout tables, mapping in both directions and all four layouts, Unicode, lexicon, normalization, protected patterns, every example of the specification, manual and smart decisions |
-| `native` | real processes, windows and input: Phase 1-3 behavior, typing continuation after correction in Edit and RichEdit, the real `LangSwitch.exe` with an application under the island (quick click, middle click, right click, double click and drag reach it exactly once; deliberate hover opens; CSL's own clicks; click-through restored), settings window opened from the island's button and Ctrl+Alt+O (one instance, focus, size, every page captured, closing keeps CSL running), Ctrl+Alt+H with persistence, first-run migration, malformed settings file, saved scale and position applied, memory and CPU |
+| `native` | real processes, windows and input: Phase 1-3 behavior, typing continuation after correction in Edit and RichEdit, the real `LangSwitch.exe` with an application under the island (quick click, middle click, right click, double click and drag reach it exactly once; deliberate hover opens; CSL's own clicks; click-through restored), settings window opened from the island's button and Ctrl+Alt+O (one instance, focus, size, every page captured, closing keeps CSL running), Ctrl+Alt+H with persistence, first-run migration, malformed settings file, saved scale and position applied, memory and CPU; Suggestions only with no window at the top edge, Ctrl+Alt+I reveal and return, Hidden/Suggestions toggle, version 1 `show_island` migration, the settings title bar dark (or light) when first visible on first open and on reopen, a borderless fullscreen window hiding the island and its end restoring it, a maximized window not hiding it |
 | `keymap_dump` | regenerates the layout tables from Windows (data tool) |
 | `accuracy_dev`, `accuracy_test` | the independent accuracy evaluation (docs/accuracy-report.md) |
 
