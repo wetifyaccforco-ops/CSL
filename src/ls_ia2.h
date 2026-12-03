@@ -22,7 +22,6 @@
 
 #include <ole2.h>
 #include <oleauto.h>
-#include <uiautomationclient.h>
 
 #define LS_IA2_EMBED 0xFFFC   /* an embedded object in hypertext: never read as text */
 
@@ -35,11 +34,16 @@ typedef struct ls_ia2 {
     int fail;                 /* where acquisition stopped (diagnostics, a code) */
 } ls_ia2;
 
-/* The IAccessible2 text of the focused UI Automation element `el` (verified
- * by the caller) and the object holding its caret. False when the element has
- * no IAccessible2 text, is protected or read-only, or the caret cannot be
- * placed in one object. */
-bool ls_ia2_open(IUIAutomationElement *el, ls_ia2 *x);
+/* The editor's accessible object, for the UI Automation adapter, which finds
+ * it (uiautomationclient.h defines data and is included by uia.c alone):
+ * the focus chain of window `w`'s client object, accepted only when its
+ * bounding rectangle is `must_match` (the verified element's). NULL if none. */
+IUnknown *ls_ia2_focus_in_window(HWND w, const RECT *must_match);
+/* The IAccessible2 text of accessible object `acc` (the verified, focused
+ * editor) and the object holding its caret. False when it has no
+ * IAccessible2 text, is protected or read-only, or the caret cannot be placed
+ * in one object. */
+bool ls_ia2_open(IUnknown *acc, ls_ia2 *x);
 void ls_ia2_close(ls_ia2 *x);
 /* Same object as `path` (the leaf's place in the editor). */
 bool ls_ia2_same_path(const ls_ia2 *x, const int *path, int depth);

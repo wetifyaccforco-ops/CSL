@@ -35,6 +35,16 @@ static HKL g_en, g_fa;
 static int g_not_run;
 
 #define NOT_RUN(why) do { g_not_run++; SKIP_TEST(why); } while (0)
+/* Check accounting: every case has a fixed number of planned checks. A check
+ * that cannot be reached because an earlier one failed is counted as
+ * blocked (printed with the reason), never silently skipped, so
+ * run + blocked is the same on every run of a configuration. */
+static int g_blocked;
+static void blocked(int n, const char *why) {
+    if (n <= 0) return;
+    g_blocked += n;
+    printf("      blocked: %d check%s not reached (%s failed)\n", n, n == 1 ? "" : "s", why);
+}
 
 /* ---------------------------------------------------------------------
  * small helpers (same conventions as test_native.c)
@@ -533,13 +543,30 @@ static bool ready(browser *b, HWND w) {
     return true;
 }
 
+/* Opens the fixture and brings it to the foreground; one retry with a new
+ * window when the first never reached the foreground (a desktop hiccup, not a
+ * CSL result). NULL when neither did: the case then fails (it is never
+ * reported as not run while its browser is installed). */
+static HWND open_ready(browser *b, const char *kind, const wchar_t *text, int s, int e, int *tag) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+        HWND w = open_fixture(b, kind, text, s, e, tag);
+        if (ready(b, w)) return w;
+        printf("    %-9s %-10s fixture window did not reach the foreground (attempt %d)\n", bname(b), kind, attempt + 1);
+        close_fixture(w);
+        pump(500);
+    }
+    return NULL;
+}
+#define NOT_READY(planned, cap) do { CHECK(!"fixture window reached the foreground"); \
+    blocked((planned) - 1, "fixture window"); r->r[cap] = R_FAIL; return; } while (0)
+
 /* Manual correction of a selection inside larger text, then typing, then Undo. */
 static void manual_case(browser *b, const char *kind, bool shots) {
     row *r = row_of(bname(b), kind);
     int tag;
     const wchar_t *text = L"hello sghl lk world";
-    HWND w = open_fixture(b, kind, text, 6, 13, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); r->r[CAP_MANUAL] = R_NOTRUN; close_fixture(w); return; }
+    HWND w = open_ready(b, kind, text, 6, 13, &tag);
+    if (!w) NOT_READY((strcmp(kind, "ce_nested") ? 9 : 10), CAP_MANUAL);
     fx_state st;
     fx_read(w, &st);
     bool nested = !strcmp(kind, "ce_nested");
@@ -564,9 +591,9 @@ static void manual_case(browser *b, const char *kind, bool shots) {
     int caret = 6 + (int)wcslen(FA_SALAM_MAN);
     bool caret_ok = fixed && st.s == caret && st.e == caret;
     if (fixed && !caret_ok) show("caret", &st);
-    CHECK(!fixed || caret_ok);
     bool layout = fixed && wait_layout(browser_thread(w), g_fa, 1500);
-    CHECK(!fixed || layout);
+    if (fixed) { CHECK(caret_ok); CHECK(layout); }
+    else blocked(2, "manual correction");
     mark(r, CAP_LAYOUT, layout);
     bool focus = GetForegroundWindow() == w && st.f == 1;
     CHECK(focus);
@@ -597,10 +624,10 @@ static void manual_case(browser *b, const char *kind, bool shots) {
         if (!undo) { show("undo", &st); diagnose(); }
         CHECK(undo);
         bool back = undo && wait_layout(browser_thread(w), g_en, 1500);   /* the layout from before the correction */
-        CHECK(!undo || back);
+        if (undo) CHECK(back); else blocked(1, "undo");
         mark(r, CAP_UNDO, undo && back);
         CHECK(st.sub == 0 && GetForegroundWindow() == w);
-    }
+    } else blocked(4, "manual correction");
     pump(300);
     close_fixture(w);
 }
@@ -610,8 +637,8 @@ static void manual_fa_en_case(browser *b, const char *kind, bool shots) {
     row *r = row_of(bname(b), kind);
     int tag;
     const wchar_t *text = L"\u0633\u0644\u0627\u0645 API \u0627\u062B\u0645\u0645\u062E \u0635\u062E\u0642\u0645\u06CC";
-    HWND w = open_fixture(b, kind, text, 9, 20, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); r->r[CAP_MANUAL_FA_EN] = R_NOTRUN; close_fixture(w); return; }
+    HWND w = open_ready(b, kind, text, 9, 20, &tag);
+    if (!w) NOT_READY(3, CAP_MANUAL_FA_EN);
     ls_kb_request(w, g_fa);
     wait_layout(browser_thread(w), g_fa, 1500);
     fx_state st;
@@ -622,7 +649,7 @@ static void manual_fa_en_case(browser *b, const char *kind, bool shots) {
     if (!fixed) { show("state", &st); diagnose(); }
     CHECK(fixed);
     bool layout = fixed && wait_layout(browser_thread(w), g_en, 1500);
-    CHECK(!fixed || layout);
+    if (fixed) CHECK(layout); else blocked(1, "FA->EN correction");
     mark(r, CAP_MANUAL_FA_EN, fixed && layout && st.sub == 0);
     if (fixed) {
         /* typing continues after the space, in English */
@@ -632,7 +659,7 @@ static void manual_fa_en_case(browser *b, const char *kind, bool shots) {
         if (!cont) show("continuation", &st);
         CHECK(cont);
         mark(r, CAP_CARET, cont);
-    }
+    } else blocked(1, "FA->EN correction");
     if (shots && fixed) {
         pump(250);
         RECT wr;
@@ -646,8 +673,8 @@ static void manual_fa_en_case(browser *b, const char *kind, bool shots) {
 static void multiline_case(browser *b, const char *kind) {
     row *r = row_of(bname(b), kind);
     int tag;
-    HWND w = open_fixture(b, kind, L"keep\nsghl lk\nnhvl thvsd\nend", 5, 23, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); r->r[CAP_MULTILINE] = R_NOTRUN; close_fixture(w); return; }
+    HWND w = open_ready(b, kind, L"keep\nsghl lk\nnhvl thvsd\nend", 5, 23, &tag);
+    if (!w) NOT_READY(2, CAP_MULTILINE);
     fx_state st;
     send_hotkey(VK_SPACE);
     bool fixed = wait_value(w, L"keep\n\u0633\u0644\u0627\u0645 \u0645\u0646\n\u062F\u0627\u0631\u0645 \u0641\u0627\u0631\u0633\u06CC\nend", 5000, NULL, &st);
@@ -663,8 +690,8 @@ static void multiline_case(browser *b, const char *kind) {
 static void smart_case(browser *b, const char *kind, const char *shot_pending, const char *shot_after) {
     row *r = row_of(bname(b), kind);
     int tag;
-    HWND w = open_fixture(b, kind, L"", -1, -1, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); r->r[CAP_SMART] = R_NOTRUN; close_fixture(w); return; }
+    HWND w = open_ready(b, kind, L"", -1, -1, &tag);
+    if (!w) NOT_READY(9, CAP_SMART);
     pump(500);
     fx_state st;
     const wchar_t *typed = L"sghl lk nhvl thvsd ld k,dsl ";
@@ -680,7 +707,7 @@ static void smart_case(browser *b, const char *kind, const char *shot_pending, c
     CHECK(untouched);
     CHECK(shown);
     mark(r, CAP_SMART, shown && untouched);
-    if (!shown) { show("state", &st); diagnose(); close_fixture(w); return; }
+    if (!shown) { show("state", &st); diagnose(); blocked(7, "suggestion shown"); close_fixture(w); return; }
     pump(300);
     RECT box, wr;
     GetWindowRect(w, &wr);
@@ -722,11 +749,11 @@ static void smart_case(browser *b, const char *kind, const char *shot_pending, c
             if (!undo) { show("undo", &st); diagnose(); }
             CHECK(undo);
             bool back = undo && wait_layout(browser_thread(w), g_en, 1500);
-            CHECK(!undo || back);
+            if (undo) CHECK(back); else blocked(1, "undo");
             mark(r, CAP_UNDO, undo && back);
             CHECK(st.sub == 0 && GetForegroundWindow() == w);
-        }
-    }
+        } else blocked(3, "caret continuation");
+    } else blocked(5, "Apply");
     pump(1200);
     close_fixture(w);
 }
@@ -735,8 +762,8 @@ static void smart_case(browser *b, const char *kind, const char *shot_pending, c
 static void secure_case(browser *b, const char *kind) {
     row *r = row_of(bname(b), kind);
     int tag;
-    HWND w = open_fixture(b, kind, L"sghl lk", 0, 7, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); r->r[CAP_SECURE] = R_NOTRUN; close_fixture(w); return; }
+    HWND w = open_ready(b, kind, L"sghl lk", 0, 7, &tag);
+    if (!w) NOT_READY(1, CAP_SECURE);
     fx_state st;
     send_hotkey(VK_SPACE);
     pump(1500);
@@ -766,8 +793,8 @@ static void secure_case(browser *b, const char *kind) {
 static void unsupported_case(browser *b) {
     row *r = row_of(bname(b), "button");
     int tag;
-    HWND w = open_fixture(b, "button", L"x", -1, -1, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); r->r[CAP_SECURE] = R_NOTRUN; close_fixture(w); return; }
+    HWND w = open_ready(b, "button", L"x", -1, -1, &tag);
+    if (!w) NOT_READY(1, CAP_SECURE);
     fx_state st, st2;
     fx_read(w, &st);
     send_hotkey(VK_SPACE);
@@ -812,8 +839,8 @@ static bool csl_shows(HKL hkl, double timeout) {
 static void switch_case(browser *b, const char *kind) {
     row *r = row_of(bname(b), kind);
     int tag;
-    HWND w = open_fixture(b, kind, L"", -1, -1, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); r->r[CAP_SWITCH] = R_NOTRUN; close_fixture(w); return; }
+    HWND w = open_ready(b, kind, L"", -1, -1, &tag);
+    if (!w) NOT_READY(2, CAP_SWITCH);
     DWORD th = browser_thread(w);
     /* 1. detection: a change made outside CSL (as with Alt+Shift) is shown */
     bool det = wait_layout(th, g_en, 1500) && csl_shows(g_en, 1500);
@@ -872,8 +899,8 @@ static void switch_case(browser *b, const char *kind) {
 static void race_case(browser *b, const char *kind, WORD hook, const char *what) {
     row *r = row_of(bname(b), kind);
     int tag;
-    HWND w = open_fixture(b, kind, L"", -1, -1, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); r->r[CAP_STALE] = R_NOTRUN; close_fixture(w); return; }
+    HWND w = open_ready(b, kind, L"", -1, -1, &tag);
+    if (!w) NOT_READY(2, CAP_STALE);
     pump(500);
     type_text(L"sghl lk nhvl ");
     bool shown = false;
@@ -882,6 +909,7 @@ static void race_case(browser *b, const char *kind, WORD hook, const char *what)
     if (!shown) {
         printf("    %-9s %-10s race (%s): no suggestion to race with\n", bname(b), kind, what);
         CHECK(shown);
+        blocked(1, "suggestion shown");
         mark(r, CAP_STALE, false);
         close_fixture(w);
         return;
@@ -969,8 +997,8 @@ static void run_browser(browser *b, bool full) {
  * (no per-operation leak of COM objects, events or threads). */
 static void steady_state(browser *b) {
     int tag;
-    HWND w = open_fixture(b, "input", L"hello sghl lk world", 6, 13, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); close_fixture(w); return; }
+    HWND w = open_ready(b, "input", L"hello sghl lk world", 6, 13, &tag);
+    if (!w) { CHECK(!"fixture window reached the foreground"); blocked(2 - 1, "fixture window"); return; }
     fx_state st;
     wchar_t want[128];
     swprintf(want, 128, L"hello %s world", FA_SALAM_MAN);
@@ -1002,8 +1030,8 @@ static void steady_state(browser *b) {
 static void idle_with_browser(browser *b) {
     /* CSL idle with a browser editor in front: observation is event-driven */
     int tag;
-    HWND w = open_fixture(b, "pm", L"", -1, -1, &tag);
-    if (!ready(b, w)) { NOT_RUN("no browser window in the foreground"); close_fixture(w); return; }
+    HWND w = open_ready(b, "pm", L"", -1, -1, &tag);
+    if (!w) { CHECK(!"fixture window reached the foreground"); blocked(1 - 1, "fixture window"); return; }
     pump(1500);
     double c0 = cpu_ms(g_csl.hProcess), t0 = now_ms();
     Sleep(10000);
@@ -1139,5 +1167,7 @@ int wmain(int argc, wchar_t **argv) {
     write_matrix();
     csl_stop();
     printf("\n%d not run\n", g_not_run);
+    /* planned = run + blocked: equal on every run with the same browsers installed */
+    printf("check accounting: %d run + %d blocked = %d planned\n", ls_t_run, g_blocked, ls_t_run + g_blocked);
     return TEST_SUMMARY();
 }

@@ -7,13 +7,11 @@
  * THIRD_PARTY_NOTICES.md). Nothing is linked: the interfaces are reached with
  * QueryService / QueryInterface on the editor's own accessible object.
  *
- * How the editor's accessible object is found:
- *  1. UI Automation's LegacyIAccessible pattern of the very element the UI
- *     Automation adapter verified (same element, no second lookup), else
- *  2. the focus chain of the focused window's MSAA object (oleacc.dll is
- *     loaded from System32 at run time, no import), accepted only when its
- *     bounding rectangle is the verified element's.
- * Then IAccessible2 text is asked for. Protected or read-only objects are
+ * The editor's accessible object comes from uia.c (the verified element's
+ * LegacyIAccessible pattern, else ls_ia2_focus_in_window: the focus chain of
+ * the window's MSAA object, oleacc.dll loaded from System32 at run time, no
+ * import, accepted only on the element's own rectangle). Then IAccessible2
+ * text is asked for. Protected or read-only objects are
  * refused before any text is read.
  */
 #define COBJMACROS
@@ -34,8 +32,6 @@ static const GUID LS_IID_IServiceProvider = { 0x6d5140c1, 0x7436, 0x11ce, { 0x80
 static const GUID LS_IID_IAccessible2 = { 0xe89f726e, 0xc4f4, 0x4c19, { 0xbb, 0x19, 0xb6, 0x47, 0xd7, 0xfa, 0x84, 0x78 } };
 static const GUID LS_IID_IAccessibleText = { 0x24fd2ffb, 0x3aad, 0x4a08, { 0x83, 0x35, 0xa3, 0xad, 0x89, 0xc0, 0xfb, 0x4b } };
 static const GUID LS_IID_IAccessibleHypertext = { 0x6b4f8bbf, 0xf1f2, 0x418a, { 0xb3, 0x5e, 0xa1, 0x95, 0xbc, 0x41, 0x03, 0xb9 } };
-static const GUID LS_IID_LegacyPattern = { 0x828055ad, 0x355b, 0x4435, { 0x86, 0xd5, 0x3b, 0x51, 0xc1, 0x4a, 0x9b, 0x1b } };
-#define LS__PATTERN_LEGACY 10018
 
 typedef struct ls_atext ls_atext;
 typedef struct ls_atext_vtbl {
@@ -76,16 +72,6 @@ static void ls__rel(void *p) {
 
 /* ---- the editor's accessible object ---- */
 
-static IAccessible *ls__acc_from_uia(IUIAutomationElement *el) {
-    IUIAutomationLegacyIAccessiblePattern *lp = NULL;
-    IAccessible *acc = NULL;
-    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(el, LS__PATTERN_LEGACY, &LS_IID_LegacyPattern, (void **)&lp)) && lp) {
-        if (FAILED(IUIAutomationLegacyIAccessiblePattern_GetIAccessible(lp, &acc))) acc = NULL;
-        ls__rel(lp);
-    }
-    return acc;
-}
-
 typedef HRESULT (WINAPI *ls__aofw_fn)(HWND, DWORD, REFIID, void **);
 static ls__aofw_fn ls__aofw(void) {
     static ls__aofw_fn fn;
@@ -99,30 +85,18 @@ static ls__aofw_fn ls__aofw(void) {
     return fn;
 }
 
-static bool ls__same_rect(IAccessible *acc, IUIAutomationElement *el) {
-    RECT r;
+static bool ls__same_rect(IAccessible *acc, const RECT *r) {
     long x = 0, y = 0, w = 0, h = 0;
     VARIANT self;
     VariantInit(&self);
     self.vt = VT_I4;
     self.lVal = CHILDID_SELF;
-    if (FAILED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &r))) return false;
     if (FAILED(IAccessible_accLocation(acc, &x, &y, &w, &h, self))) return false;
-    return w > 0 && h > 0 && labs(x - r.left) <= 1 && labs(y - r.top) <= 1 && labs(x + w - r.right) <= 1 && labs(y + h - r.bottom) <= 1;
+    return w > 0 && h > 0 && labs(x - r->left) <= 1 && labs(y - r->top) <= 1 && labs(x + w - r->right) <= 1 && labs(y + h - r->bottom) <= 1;
 }
 
-/* The focused descendant of the focused window's client object. */
-static IAccessible *ls__acc_from_focus(IUIAutomationElement *el) {
+IUnknown *ls_ia2_focus_in_window(HWND w, const RECT *must_match) {
     ls__aofw_fn aofw = ls__aofw();
-    UIA_HWND hw = NULL;
-    HWND w = NULL;
-    if (SUCCEEDED(IUIAutomationElement_get_CurrentNativeWindowHandle(el, &hw)) && hw) w = (HWND)hw;
-    if (!w) {
-        GUITHREADINFO gi;
-        memset(&gi, 0, sizeof gi);
-        gi.cbSize = sizeof gi;
-        if (GetGUIThreadInfo(GetWindowThreadProcessId(GetForegroundWindow(), NULL), &gi)) w = gi.hwndFocus;
-    }
     IAccessible *acc = NULL;
     if (!aofw || !w || FAILED(aofw(w, (DWORD)OBJID_CLIENT, &LS_IID_IAccessible, (void **)&acc)) || !acc) return NULL;
     for (int i = 0; i < 32; i++) {
@@ -145,8 +119,8 @@ static IAccessible *ls__acc_from_focus(IUIAutomationElement *el) {
         ls__rel(acc);                          /* nothing focused, or a simple child: no text object */
         return NULL;
     }
-    if (!ls__same_rect(acc, el)) { ls__rel(acc); return NULL; }
-    return acc;
+    if (!ls__same_rect(acc, must_match)) { ls__rel(acc); return NULL; }
+    return (IUnknown *)acc;
 }
 
 static IUnknown *ls__text_of_acc(IUnknown *acc) {
@@ -241,19 +215,11 @@ void ls_ia2_close(ls_ia2 *x) {
     x->fail = fail;
 }
 
-bool ls_ia2_open(IUIAutomationElement *el, ls_ia2 *x) {
+bool ls_ia2_open(IUnknown *acc, ls_ia2 *x) {
     memset(x, 0, sizeof *x);
-    IAccessible *acc = ls__acc_from_uia(el);
-    IUnknown *root = acc ? ls__text_of_acc((IUnknown *)acc) : NULL;
-    if (!root) {
-        ls__rel(acc);
-        acc = ls__acc_from_focus(el);
-        root = acc ? ls__text_of_acc((IUnknown *)acc) : NULL;
-    }
-    if (!root) { ls__rel(acc); x->fail = acc ? 2 : 1; return false; }
-    bool writable = ls__acc_writable((IUnknown *)acc);
-    ls__rel(acc);
-    if (!writable) { ls__rel(root); x->fail = 3; return false; }
+    IUnknown *root = acc ? ls__text_of_acc(acc) : NULL;
+    if (!root) { x->fail = acc ? 2 : 1; return false; }
+    if (!ls__acc_writable(acc)) { ls__rel(root); x->fail = 3; return false; }
     x->root = root;
     /* follow the caret down through embedded objects */
     IUnknown *cur = root;

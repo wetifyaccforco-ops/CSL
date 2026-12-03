@@ -38,6 +38,7 @@
 
 #include <ole2.h>
 #include <oleauto.h>
+#include <oleacc.h>
 #include <uiautomationclient.h>
 
 #include <string.h>
@@ -48,6 +49,7 @@ static const GUID LS_CLSID_CUIAutomation = { 0xff48dba4, 0x60ef, 0x4201, { 0xaa,
 static const GUID LS_IID_IUIAutomation = { 0x30cbe57d, 0xd9d0, 0x452a, { 0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee } };
 static const GUID LS_IID_IUIAutomation2 = { 0x34723aff, 0x0c9d, 0x49d0, { 0x98, 0x96, 0x7a, 0xb5, 0x2d, 0xf8, 0xcd, 0x8a } };
 static const GUID LS_IID_TextPattern = { 0x32eba289, 0x3583, 0x42c9, { 0x9c, 0x59, 0x3b, 0x6d, 0x9a, 0x1e, 0x9b, 0x6a } };
+static const GUID LS_IID_LegacyPattern = { 0x828055ad, 0x355b, 0x4435, { 0x86, 0xd5, 0x3b, 0x51, 0xc1, 0x4a, 0x9b, 0x1b } };
 static const GUID LS_IID_ValuePattern = { 0xa94cd8b1, 0x0844, 0x4cd6, { 0x9d, 0x2d, 0x64, 0x05, 0x37, 0xab, 0x39, 0xe9 } };
 
 #define LS__PATTERN_VALUE 10002
@@ -474,6 +476,31 @@ static int ls__read_from(ls__ctx *x, int pos, int max, wchar_t *out, int cap, in
  * operations (worker thread)
  * --------------------------------------------------------------------- */
 
+/* The accessible object of the verified element `el` for IAccessible2: its
+ * LegacyIAccessible pattern (the same element), else the focus chain of its
+ * window checked against its rectangle. */
+static IUnknown *ls__acc_of(IUIAutomationElement *el) {
+    IUIAutomationLegacyIAccessiblePattern *lp = NULL;
+    IAccessible *acc = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(el, 10018 /* LegacyIAccessible */, &LS_IID_LegacyPattern, (void **)&lp)) && lp) {
+        if (FAILED(IUIAutomationLegacyIAccessiblePattern_GetIAccessible(lp, &acc))) acc = NULL;
+        ls__rel(lp);
+    }
+    if (acc) return (IUnknown *)acc;
+    RECT r;
+    UIA_HWND hw = NULL;
+    if (FAILED(IUIAutomationElement_get_CurrentBoundingRectangle(el, &r))) return NULL;
+    HWND w = SUCCEEDED(IUIAutomationElement_get_CurrentNativeWindowHandle(el, &hw)) && hw ? (HWND)hw : W.ed.focus;
+    return ls_ia2_focus_in_window(w, &r);
+}
+
+static bool ls__ia2_of(IUIAutomationElement *el, ls_ia2 *x) {
+    IUnknown *acc = ls__acc_of(el);
+    bool ok = ls_ia2_open(acc, x);
+    ls__rel(acc);
+    return ok;
+}
+
 static bool ls__op_probe(void) {
     ls_editor *e = &W.out_ed;
     *e = W.ed;
@@ -565,7 +592,7 @@ static bool ls__op_probe(void) {
     W.stats.ia2_probe = 0;
     if (ro_known && !ro) {
         ls_ia2 ia;
-        if (ls_ia2_open(el, &ia)) {
+        if (ls__ia2_of(el, &ia)) {
             if (ls_ia2_selection_in_leaf(&ia)) {
                 e->text_api = LS_TEXT_IA2;
                 e->ia2_depth = ia.depth;
@@ -903,7 +930,7 @@ done:
 static bool ls__ia2_open(ls__ctx *c, ls_ia2 *x) {
     memset(x, 0, sizeof *x);
     if (!ls__open(&W.ed, c)) return false;
-    if (!ls_ia2_open(c->el, x)) { W.fail_extra = x->fail; LS__FAIL(80); ls__close(c); return false; }
+    if (!ls__ia2_of(c->el, x)) { W.fail_extra = x->fail; LS__FAIL(80); ls__close(c); return false; }
     if (!ls_ia2_same_path(x, W.ed.ia2_path, W.ed.ia2_depth)) { LS__FAIL(81); ls_ia2_close(x); ls__close(c); return false; }
     return true;
 }
