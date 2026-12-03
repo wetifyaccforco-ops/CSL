@@ -88,8 +88,13 @@ ls_store_origin ls_store_load(ls_settings *s, bool auto_allowed, bool *migrated)
         if (text && ReadFile(f, text, (DWORD)size.QuadPart, &got, NULL) && got == (DWORD)size.QuadPart) {
             text[got] = 0;
             ls_ini_result r = ls_settings_from_ini(s, text, got);
-            if (r.recognized) origin = LS_STORE_LOADED;
-            else ls_settings_defaults(s);
+            if (r.recognized) {
+                origin = LS_STORE_LOADED;
+                /* an older file (version 1 show_island) is rewritten in the current format */
+                if (migrated && (r.migrated_visibility || r.version < LS_SETTINGS_VERSION)) *migrated = true;
+            } else {
+                ls_settings_defaults(s);
+            }
         }
         if (text) HeapFree(GetProcessHeap(), 0, text);
     }

@@ -322,8 +322,14 @@ static void ls__render(void) {
         g.tooltips_dirty = false;
     }
 
-    /* Frames only while a spring moves or the collapse delay runs. */
-    bool more = cui_needs_redraw(g.ui) || res.wake_after >= 0.0f;
+    /* Frames only while a spring moves or the collapse delay runs. The state
+     * is decided from the previous frame's expansion, so a frame that ends a
+     * transition (always the case with reduced motion, where the spring snaps)
+     * still reports EXPANDING / COLLAPSING: one more frame settles it, so the
+     * state, a temporary reveal and language feedback never wait on a frame
+     * that is not coming. */
+    bool settling = res.state == LS_ISLAND_EXPANDING || res.state == LS_ISLAND_COLLAPSING;
+    bool more = cui_needs_redraw(g.ui) || res.wake_after >= 0.0f || settling;
     if (more && !g.anim_timer) { SetTimer(g.tray, LS_TIMER_ANIM, LS_ANIM_MS, NULL); g.anim_timer = true; }
     if (!more && g.anim_timer) { KillTimer(g.tray, LS_TIMER_ANIM); g.anim_timer = false; }
 
@@ -1308,7 +1314,8 @@ int WINAPI wWinMain(_In_ HINSTANCE inst, _In_opt_ HINSTANCE prev, _In_ PWSTR cmd
 
     bool migrated = false;
     ls_store_origin origin = ls_store_load(&g.settings, g_auto_gate, &migrated);
-    if (origin != LS_STORE_LOADED) ls_store_save(&g.settings);   /* first run, migration or a repaired file */
+    /* first run, migration (registry or an older settings.ini) or a repaired file */
+    if (origin != LS_STORE_LOADED || migrated) ls_store_save(&g.settings);
     ls__platform_text();
     ls__register_shortcuts();
     WTSRegisterSessionNotification(g.tray, NOTIFY_FOR_THIS_SESSION);

@@ -295,7 +295,9 @@ bool ls_store_path(wchar_t *out, size_t cap);
 /* Loads and validates (never fails: defaults where anything is missing or
  * wrong). A first run takes the previous version's smart mode and paused
  * applications from HKCU\Software\LangSwitch; a locked Automatic becomes
- * Suggestions. *migrated tells whether that happened. */
+ * Suggestions. *migrated tells whether that happened, or whether a loaded
+ * settings.ini was an older version (version 1 show_island) that the caller
+ * should save back in the current format. */
 ls_store_origin ls_store_load(ls_settings *s, bool auto_allowed, bool *migrated);
 /* Writes the whole file to a temporary file, flushes it and replaces
  * settings.ini in one step (MoveFileEx, write-through), so an interruption
