@@ -14,6 +14,7 @@
 
 #include <cui/cui_render.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <psapi.h>
 #include <shellapi.h>
 #include <stdlib.h>
@@ -1840,6 +1841,222 @@ TEST(settings_window_from_the_island_and_shortcut) {
     ini_restore();
 }
 
+/* ---- Phase 05: visibility modes, title bar, fullscreen (real LangSwitch.exe) ---- */
+
+static void ini_with(const ls_settings *st) {
+    static char text[8192];
+    ls_settings_to_ini(st, text, sizeof text);
+    ini_write_text(text);
+}
+
+static bool is_shown(HWND w) { return w != NULL && IsWindowVisible(w) != 0; }
+
+static bool wait_visible(HWND w, bool want, DWORD timeout_ms) {
+    double t0 = now_ms();
+    while (now_ms() - t0 < (double)timeout_ms) { if (is_shown(w) == want) return true; pump(10); }
+    return is_shown(w) == want;
+}
+
+static HWND overlay_window(PROCESS_INFORMATION *pi) {
+    HWND ov = NULL;
+    for (int i = 0; i < 300 && !ov; i++) { ov = find_overlay_of(pi->dwProcessId); if (!ov) pump(10); }
+    return ov;
+}
+
+TEST(visibility_modes_reveal_and_migration) {
+    if (!g_app) { NOT_RUN("visibility_modes_reveal_and_migration", "LangSwitch.exe path not given"); return; }
+    ini_backup();
+    child c;
+    if (!start_child(&c, L"LangSwitch target V", false)) { CHECK(!"target did not start"); ini_restore(); return; }
+    pump(200);
+    if (!make_foreground(c.hwnd)) { NOT_RUN("visibility_modes_reveal_and_migration", "no interactive foreground"); stop_child(&c); ini_restore(); return; }
+    SetCursorPos(50, 700);
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof pi);
+    /* 1. Suggestions only: no window at all during normal use */
+    ls_settings st;
+    ls_settings_defaults(&st);
+    ls_settings_set_visibility(&st, LS_VIS_SUGGESTIONS);
+    ini_with(&st);
+    if (launch_app(&pi)) {
+        HWND ov = overlay_window(&pi);
+        CHECK(ov != NULL);
+        pump(1000);
+        CHECK(ov && !IsWindowVisible(ov));
+        HMONITOR mon = MonitorFromWindow(c.hwnd, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO mi = { sizeof mi };
+        GetMonitorInfoW(mon, &mi);
+        POINT top = { (mi.rcWork.left + mi.rcWork.right) / 2, mi.rcWork.top + 5 };
+        HWND hit = WindowFromPoint(top);
+        printf("    Suggestions only: overlay visible %d, window at the top center is the overlay: %d\n", ov ? IsWindowVisible(ov) : -1, hit == ov);
+        CHECK(hit != ov);                                            /* nothing there can take input */
+        /* 2. the Open Dynamic Island shortcut reveals it, then the mode returns */
+        make_foreground(c.hwnd);
+        send_hotkey('I');
+        CHECK(wait_visible(ov, true, 1500));
+        printf("    Ctrl+Alt+I revealed the island: %s\n", ov && IsWindowVisible(ov) ? "yes" : "no");
+        CHECK(wait_visible(ov, false, (DWORD)(LS_SHORTCUT_GRACE * 1000) + 3000));   /* never pointed at: closes, hides */
+        printf("    after the reveal: overlay visible %d\n", ov ? IsWindowVisible(ov) : -1);
+        CHECK(GetForegroundWindow() == c.hwnd);
+        /* 3. the visibility shortcut: Hidden, then back to Suggestions only (not Always visible) */
+        static char text[16384];
+        DWORD len = 0;
+        send_hotkey('H');
+        pump(900);
+        CHECK(ini_read(text, sizeof text, &len) && strstr(text, "island_visibility=2") && strstr(text, "island_last_visible=1"));
+        send_hotkey('H');
+        pump(900);
+        CHECK(ini_read(text, sizeof text, &len) && strstr(text, "island_visibility=1"));
+        CHECK(ov && !IsWindowVisible(ov));
+        quit_app(&pi);
+    } else CHECK(!"LangSwitch.exe did not start");
+    /* 4. a version 1 file: show_island=0 becomes Hidden, and the file is rewritten */
+    CHECK(ini_write_text("[CSL]\r\nversion=1\r\nshow_island=0\r\n"));
+    if (launch_app(&pi)) {
+        HWND ov = overlay_window(&pi);
+        pump(1000);
+        CHECK(ov && !IsWindowVisible(ov));
+        static char text[16384];
+        DWORD len = 0;
+        CHECK(ini_read(text, sizeof text, &len));
+        printf("    version 1 show_island=0 migrated: %s\n", strstr(text, "island_visibility=2") ? "island_visibility=2" : "NO");
+        CHECK(strstr(text, "island_visibility=2") != NULL && strstr(text, "show_island") == NULL && strstr(text, "version=2") != NULL);
+        send_hotkey('H');                                            /* back to Always visible */
+        CHECK(wait_visible(ov, true, 1500));
+        quit_app(&pi);
+    } else CHECK(!"LangSwitch.exe did not start");
+    CHECK(ini_write_text("[CSL]\r\nversion=1\r\nshow_island=1\r\n"));
+    if (launch_app(&pi)) {
+        HWND ov = overlay_window(&pi);
+        CHECK(wait_visible(ov, true, 3000));                         /* visible -> Always visible */
+        quit_app(&pi);
+    } else CHECK(!"LangSwitch.exe did not start");
+    stop_child(&c);
+    ini_restore();
+}
+
+static BOOL title_dark(HWND w) {
+    BOOL v = FALSE;
+    if (FAILED(DwmGetWindowAttribute(w, 20, &v, sizeof v))) v = -1;
+    return v;
+}
+
+TEST(settings_title_bar_theme_on_first_open_and_reopen) {
+    if (!g_app) { NOT_RUN("settings_title_bar_theme_on_first_open_and_reopen", "LangSwitch.exe path not given"); return; }
+    ini_backup();
+    int themes[2] = { LS_THEME_DARK, LS_THEME_LIGHT };
+    for (int k = 0; k < 2; k++) {
+        ls_settings st;
+        ls_settings_defaults(&st);
+        st.theme = themes[k];
+        ini_with(&st);
+        PROCESS_INFORMATION pi;
+        memset(&pi, 0, sizeof pi);
+        if (!launch_app(&pi)) { CHECK(!"LangSwitch.exe did not start"); continue; }
+        overlay_window(&pi);
+        pump(500);
+        HWND tray = tray_of(pi.dwProcessId);
+        BOOL want = themes[k] == LS_THEME_DARK;
+        for (int open = 0; open < 3; open++) {                       /* first open, then reopened twice */
+            PostMessageW(tray, LS_WM_SETTINGS, 0, 0);
+            HWND sw = NULL;
+            for (int i = 0; i < 300 && !sw; i++) { sw = find_settings_of(pi.dwProcessId, NULL); if (!sw) Sleep(1); }
+            BOOL first = sw ? title_dark(sw) : -1;                    /* as soon as the window is visible */
+            pump(300);
+            BOOL later = sw ? title_dark(sw) : -1;
+            printf("    %s theme, open %d: title bar dark = %d when first visible, %d after 300 ms\n",
+                   want ? "Dark" : "Light", open + 1, (int)first, (int)later);
+            CHECK(sw != NULL);
+            CHECK(first == want && later == want);
+            if (sw && open == 0 && want) {
+                RECT wr;
+                GetWindowRect(sw, &wr);
+                save_screen("settings-dark-title-bar-first-open", wr.left, wr.top, wr.right - wr.left, 120);
+            }
+            if (sw) PostMessageW(sw, WM_CLOSE, 0, 0);
+            pump(300);
+        }
+        quit_app(&pi);
+    }
+    ini_restore();
+}
+
+static LRESULT CALLBACK fs_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        FillRect(dc, &ps.rcPaint, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+TEST(fullscreen_hides_and_restores_maximized_does_not) {
+    if (!g_app) { NOT_RUN("fullscreen_hides_and_restores_maximized_does_not", "LangSwitch.exe path not given"); return; }
+    ini_backup();
+    ls_settings st;
+    ls_settings_defaults(&st);
+    ini_with(&st);
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = fs_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.lpszClassName = L"LangSwitch.TestFullscreen";
+    RegisterClassExW(&wc);
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof pi);
+    if (!launch_app(&pi)) { CHECK(!"LangSwitch.exe did not start"); ini_restore(); return; }
+    HWND ov = overlay_window(&pi);
+    SetCursorPos(50, 700);
+    CHECK(wait_visible(ov, true, 3000));
+    HMONITOR mon = MonitorFromPoint((POINT){ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi = { sizeof mi };
+    GetMonitorInfoW(mon, &mi);
+    RECT m = mi.rcMonitor;
+    /* 1. an ordinary maximized window: the island stays */
+    HWND mx = CreateWindowExW(0, wc.lpszClassName, L"LangSwitch maximized", WS_OVERLAPPEDWINDOW, 100, 100, 600, 400, NULL, NULL, wc.hInstance, NULL);
+    ShowWindow(mx, SW_SHOWMAXIMIZED);
+    bool fg = make_foreground(mx);
+    pump(1500);
+    printf("    maximized window in front (foreground %d): overlay visible %d\n", fg, ov ? IsWindowVisible(ov) : -1);
+    CHECK(ov && IsWindowVisible(ov));
+    /* 2. a borderless window covering the monitor: hidden while it is in front */
+    HWND fs = CreateWindowExW(0, wc.lpszClassName, L"LangSwitch fullscreen", WS_POPUP, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                              NULL, NULL, wc.hInstance, NULL);
+    ShowWindow(fs, SW_SHOW);
+    if (!make_foreground(fs)) {
+        NOT_RUN("fullscreen_hides_and_restores_maximized_does_not", "no interactive foreground");
+    } else {
+        double t0 = now_ms();
+        bool hidden = wait_visible(ov, false, 3000);
+        printf("    fullscreen in front: overlay hidden %s after %.0f ms\n", hidden ? "yes" : "NO", now_ms() - t0);
+        CHECK(hidden);
+        POINT top = { (m.left + m.right) / 2, m.top + 3 };
+        CHECK(WindowFromPoint(top) == fs);                           /* nothing of CSL over the content */
+        /* the saved mode is untouched */
+        static char text[16384];
+        DWORD len = 0;
+        pump(700);
+        CHECK(ini_read(text, sizeof text, &len) && strstr(text, "island_visibility=0") != NULL);
+        /* 3. fullscreen ends: the island comes back */
+        DestroyWindow(fs);
+        fs = NULL;
+        make_foreground(mx);
+        t0 = now_ms();
+        bool back = wait_visible(ov, true, 3000);
+        printf("    fullscreen ended: overlay back %s after %.0f ms\n", back ? "yes" : "NO", now_ms() - t0);
+        CHECK(back);
+    }
+    if (fs) DestroyWindow(fs);
+    DestroyWindow(mx);
+    pump(200);
+    quit_app(&pi);
+    ini_restore();
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc >= 3 && wcscmp(argv[1], L"--target") == 0)
         return run_target(argv[2], argc >= 4 ? argv[3] : NULL);
@@ -1887,6 +2104,9 @@ int wmain(int argc, wchar_t **argv) {
     RUN(settings_window_from_the_island_and_shortcut);
     RUN(real_app_correction);
     RUN(typing_continues_after_correction);
+    RUN(visibility_modes_reveal_and_migration);
+    RUN(settings_title_bar_theme_on_first_open_and_reopen);
+    RUN(fullscreen_hides_and_restores_maximized_does_not);
     printf("%-44s NOT RUN (needs an elevated target; see docs)\n", "elevated_target_is_refused_safely");
     g_not_run++;
     printf("\n%d not run\n", g_not_run);
