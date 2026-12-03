@@ -233,10 +233,27 @@ static bool ls__open(const ls_editor *e, ls__ctx *x) {
     memset(x, 0, sizeof *x);
     if (!W.uia || e->kind != LS_EDITOR_UIA || e->rid_len <= 0) { LS__FAIL(1); return false; }
     if (!ls__same_window(e)) {
-        /* which part changed (diagnostics): 1 the foreground window, 2 the focused child window */
-        W.fail_extra = GetForegroundWindow() != e->top ? 1 : 2;
-        LS__FAIL(4);
-        return false;
+        /* Gecko reports no foreground window or no focused child for a moment while
+         * it handles typed input (run 47209704476: fail 4, extra 1, during a
+         * replacement in Firefox). A real change of window persists: a bounded
+         * wait (at most 150 ms) for the same window again, and the element is
+         * still verified by its runtime id below. */
+        ULONGLONG t0 = GetTickCount64();
+        int looks = 1;
+        bool same = false;
+        while (!same && GetTickCount64() - t0 < 150) {
+            Sleep(15);
+            looks++;
+            same = ls__same_window(e);
+        }
+        if (!same) {
+            /* which part changed (diagnostics): 1 the foreground window (10 none),
+             * 2 the focused child window; then the number of looks */
+            HWND fg = GetForegroundWindow();
+            W.fail_extra = (fg != e->top ? (fg ? 1 : 10) : 2) * 100 + (looks > 99 ? 99 : looks);
+            LS__FAIL(4);
+            return false;
+        }
     }
     if (FAILED(IUIAutomation_GetFocusedElement(W.uia, &x->el)) || !x->el) { LS__FAIL(2); return false; }
     int rid[LS_UIA_RID_MAX];
