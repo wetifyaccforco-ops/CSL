@@ -877,6 +877,21 @@ static ls_replace_status ls__op_replace(void) {
         bool ok = r && got == ol && (ol == 0 || !memcmp(now, x->text + so[i].s, (size_t)ol * sizeof(wchar_t)));
         if (ok) ok = SUCCEEDED(IUIAutomationTextRange_Select(r)) && ls__wait_sel(&c, sa, sb, LS__SETTLE_MS);
         ls__rel(r);
+        if (ok && ol > 0) {
+            /* what typing will overwrite, read from the selection itself rather
+             * than from positions: a provider whose positions do not follow the
+             * logical order (Chromium's UI Automation around right-to-left runs)
+             * can report [sa, sb) while the editor selected something else */
+            IUIAutomationTextRange *sel = ls__selection_range(c.tp, c.doc);
+            int n2 = sel ? ls__text_of(sel, -1, now, LS_SEL_MAX + 1) : -1;
+            ls__rel(sel);
+            if (n2 != ol || memcmp(now, x->text + so[i].s, (size_t)ol * sizeof(wchar_t)) != 0) {
+                W.fail_extra = i * 1000 + (n2 < 0 ? 999 : n2 % 1000);
+                LS__FAIL(63);
+                st = typed ? LS_REPLACE_UNVERIFIED : LS_REPLACE_TARGET_CHANGED;
+                goto done;
+            }
+        }
         if (!ok || !ls__same_window(e)) { W.fail_extra = W.fail_at * 1000000 + i * 1000 + (got < 0 ? 999 : got); LS__FAIL(59); st = typed ? LS_REPLACE_UNVERIFIED : LS_REPLACE_TARGET_CHANGED; goto done; }
         if (!ls__type(with + sw[i].s, wl)) { LS__FAIL(60); st = LS_REPLACE_UNVERIFIED; goto done; }
         typed = true;

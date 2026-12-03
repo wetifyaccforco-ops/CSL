@@ -632,6 +632,15 @@ static bool ready(browser *b, HWND w, const char *kind, int s, int e) {
         wchar_t cls[64] = L"", title[96] = L"";
         HWND fg = GetForegroundWindow();
         if (fg) { GetClassNameW(fg, cls, 64); GetWindowTextW(fg, title, 96); }
+        static int shots_left = 2;                  /* evidence: what the window shows */
+        if (shots_left > 0) {
+            shots_left--;
+            RECT wr;
+            GetWindowRect(w, &wr);
+            char name[64];
+            snprintf(name, sizeof name, "not-ready-%s-%s-%d", b->name, kind, 2 - shots_left);
+            save_screen(name, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top);
+        }
         printf("    %-9s %-10s fixture not ready: editor focused %d, selection %d,%d (wanted %d,%d); foreground %s [%ls] '%.40ls'\n",
                bname(b), kind, st.f, st.s, st.e, s, e, fg == w ? "is the fixture" : "is ANOTHER window", cls, title);
     }
