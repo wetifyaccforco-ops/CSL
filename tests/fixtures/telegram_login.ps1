@@ -57,8 +57,18 @@ $log = Join-Path $Out 'telegram-login.log'
 function Log($m) { $l = "{0:HH:mm:ss.fff} {1}" -f (Get-Date), $m; $l | Out-File -Append -Encoding utf8 $log; Write-Host "  [telegram] $m" }
 function Finish($line) { $line | Out-File -Encoding ascii $Status; Log $line; exit 0 }
 
-$sig = Get-AuthenticodeSignature $Exe
-Log ("Telegram.exe {0}, signature {1}: {2}" -f (Get-Item $Exe).VersionInfo.ProductVersion, $sig.Status, $sig.SignerCertificate.Subject)
+# Any error left unhandled still leaves a status line for the harness.
+trap { Finish ("BLOCKED sign-in script error: {0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber) }
+
+# The harness is started from a PowerShell 7 step, whose PSModulePath makes
+# Windows PowerShell 5.1 fail to autoload its own modules; use 5.1's own path.
+$env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+try {
+    Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+    $sig = Get-AuthenticodeSignature $Exe
+    $sigText = "{0}: {1}" -f $sig.Status, $sig.SignerCertificate.Subject
+} catch { $sigText = "not checked in this script ($($_.Exception.Message)); the CI install step checks it" }
+Log ("Telegram.exe {0}, signature {1}" -f (Get-Item $Exe).VersionInfo.ProductVersion, $sigText)
 
 $p = Start-Process -FilePath $Exe -ArgumentList @('-workdir', "`"$Work`"", '-noupdate') -PassThru
 $script:hwnd = [IntPtr]::Zero

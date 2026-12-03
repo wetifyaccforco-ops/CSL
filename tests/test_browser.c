@@ -1889,7 +1889,9 @@ static int realapp_main(void) {
                   "\"editor.suggestOnTriggerCharacters\":false,\"editor.acceptSuggestionOnEnter\":\"off\",\"editor.autoClosingBrackets\":\"never\","
                   "\"editor.autoClosingQuotes\":\"never\",\"workbench.startupEditor\":\"none\",\"telemetry.telemetryLevel\":\"off\","
                   "\"update.mode\":\"none\",\"security.workspace.trust.enabled\":false,\"workbench.tips.enabled\":false,"
-                  "\"editor.unicodeHighlight.ambiguousCharacters\":false,\"editor.unicodeHighlight.invisibleCharacters\":false}", f);
+                  "\"editor.unicodeHighlight.ambiguousCharacters\":false,\"editor.unicodeHighlight.invisibleCharacters\":false,"
+                  /* Copy with nothing selected copies nothing (by default VS Code copies the whole line) */
+                  "\"editor.emptySelectionClipboard\":false,\"workbench.secondarySideBar.defaultVisibility\":\"hidden\",\"chat.disableAIFeatures\":true}", f);
             fclose(f);
         }
         swprintf(file, MAX_PATH, L"%s\\note.txt", dir);

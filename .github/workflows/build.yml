@@ -82,7 +82,20 @@ jobs:
       - name: Run tests
         shell: pwsh
         run: |
-          ctest --test-dir build -C Release --output-on-failure -V 2>&1 | Tee-Object -FilePath build/test-results.txt
+          # Intermediate pushes may name the suites to run with "[suites: a,b]" in the
+          # commit message; the fast logic/ui/correct suites always run. Without the
+          # tag (and on pull requests and manual runs) the FULL acceptance set runs,
+          # which the gate commit must use.
+          $msg = @'
+          ${{ github.event.head_commit.message }}
+          '@
+          $filter = @()
+          if ("${{ github.event_name }}" -eq "push" -and $msg -match '\[suites:\s*([a-z_,\s]+)\]') {
+            $names = @('logic','ui','correct') + ($Matches[1] -split '[,\s]+' | Where-Object { $_ })
+            $filter = @('-R', ('^(' + (($names | Select-Object -Unique) -join '|') + ')$'))
+            "Partial run (intermediate push), suites: $($names -join ', '). The gate commit runs every suite."
+          } else { "Full acceptance run: every suite." }
+          ctest --test-dir build -C Release --output-on-failure -V @filter 2>&1 | Tee-Object -FilePath build/test-results.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify the executable
