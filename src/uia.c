@@ -734,6 +734,21 @@ static bool ls__read_into(ls__ctx *x, int a, int b, wchar_t *out, int cap, int *
     return n >= 0;
 }
 
+/* A character's class for diagnostics (never the character itself). */
+static int ls__char_class(wchar_t c) {
+    if (c == 0) return 0;
+    if (c == L' ') return 1;
+    if (c == 0x00A0) return 2;
+    if (c == 0x200C) return 3;
+    if (c == 0x200D || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)) return 4;
+    if (c == 0x064A || c == 0x0643) return 5;
+    if (c == 0x06CC || c == 0x06A9) return 6;
+    if (c >= 0x0600 && c <= 0x06FF) return 7;
+    if (c < 128) return 8;
+    if (c >= 0xFB50 && c <= 0xFEFF) return 9;
+    return 10;
+}
+
 static ls_replace_status ls__op_replace(void) {
     const ls_editor *e = &W.ed;
     const ls_selection *x = &W.expect;
@@ -834,6 +849,13 @@ static ls_replace_status ls__op_replace(void) {
             if (ok) { st = LS_REPLACE_OK; break; }
             if (GetTickCount64() - t0 > LS__SETTLE_MS) {
                 W.fail_extra = ls__code2(n1) * 1000000 + ls__code2(n2) * 10000 + ls__code2(n3) * 100 + ls__code2(ac);
+                if (n1 == wn && n2 < 0) {
+                    /* the new text read back differs: where, and what kind of
+                     * character the editor holds there and what was typed (classes, never text) */
+                    int at = 0;
+                    while (at < wn && now[at] == with[at]) at++;
+                    W.fail_extra = 90000000 + ls__code2(at) * 10000 + ls__char_class(at < wn ? now[at] : 0) * 100 + ls__char_class(at < wn ? with[at] : 0);
+                }
                 LS__FAIL(62);
                 break;
             }
